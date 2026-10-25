@@ -86,17 +86,46 @@ def test_lote_salta_area_sin_stock(report_mini, tmp_path, monkeypatch, app_root)
         app._on_close()
 
 
-def test_imprimir_pide_confirmacion_y_usa_area_activa(report_mini, tmp_path, monkeypatch, app_root):
-    impresas: list[Path] = []
-    monkeypatch.setattr(ui.messagebox, "askyesno", lambda *args, **kwargs: True)
-    monkeypatch.setattr(ui, "print_pdf", lambda pdf, dpi=300: (impresas.append(pdf), 1)[1])
+def test_imprimir_abre_dialogo_y_usa_area_activa(report_mini, tmp_path, monkeypatch, app_root):
+    from stocky.printing import PrintSettings
+
+    pedidos: list[int] = []
+    impresas: list[tuple] = []
+    ajustes = PrintSettings(hdc=1, first_page=1, last_page=1, copies=1)
+
+    def pedir(pages, owner=0):
+        pedidos.append(pages)
+        return ajustes
+
+    monkeypatch.setattr(ui, "ask_print_settings", pedir)
+    monkeypatch.setattr(
+        ui, "print_pdf", lambda pdf, dpi=300, settings=None: impresas.append((pdf, settings)) or 1
+    )
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     try:
         app._previews[9] = ui.PreviewState(
             pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(), canvas=None
         )
         app._print()
+        assert pedidos == [1]
         assert _pump(app.root, lambda: len(impresas) == 1)
+        assert impresas[0][1] is ajustes
+    finally:
+        app._on_close()
+
+
+def test_imprimir_cancelado_no_envia_nada(report_mini, tmp_path, monkeypatch, app_root):
+    llamadas: list[int] = []
+    monkeypatch.setattr(ui, "ask_print_settings", lambda pages, owner=0: None)
+    monkeypatch.setattr(ui, "print_pdf", lambda *args, **kwargs: llamadas.append(1))
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._previews[9] = ui.PreviewState(
+            pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(), canvas=None
+        )
+        app._print()
+        app.root.update()
+        assert llamadas == [] and "cancelada" in app.status_render.cget("text").lower()
     finally:
         app._on_close()
 

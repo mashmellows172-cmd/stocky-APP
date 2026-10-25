@@ -10,7 +10,7 @@ import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import simpledialog, ttk
 
 from .areas import area_name, file_stem, header_label
 from .export import output_dir, write_area_xlsx
@@ -20,7 +20,7 @@ from .models import StockReport
 from .pdfgen import write_pdf
 from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
 from .preview import PreviewCanvas
-from .printing import print_pdf
+from .printing import PrintError, ask_print_settings, print_pdf
 from .theme import COLORS, apply as apply_theme
 from .ui_state import DEFAULT_AREAS, initial_selection, resolve_font, status_text
 
@@ -597,17 +597,26 @@ class App:
             self._set_status("El formato cambió; actualizando la vista previa…")
             self._refresh_preview()
             return
-        if not messagebox.askyesno(
-            "Imprimir", f"¿Imprimir {header_label(area)}? ({state.pages} página/s)"
-        ):
+        try:
+            owner = int(self.root.wm_frame(), 16)
+        except (tk.TclError, ValueError):
+            owner = 0
+        try:
+            settings = ask_print_settings(state.pages, owner)
+        except PrintError as error:
+            self._set_status(f"No se pudo imprimir: {error}", error=True)
+            return
+        if settings is None:
+            self._set_status("Impresión cancelada")
             return
 
         self._set_status(f"Preparando el área {area:02d} para imprimir…")
 
         def work():
-            return area, print_pdf(state.pdf)
+            return area, print_pdf(state.pdf, settings=settings)
 
         def done(result) -> None:
+            settings.release()
             if isinstance(result, Exception):
                 self._set_status(f"No se pudo imprimir: {result}", error=True)
                 return

@@ -202,9 +202,11 @@ dejar funcionalidad a medias.
 - **"Abrir PDF"** abre el PDF del área de la pestaña activa, tal como hoy, desde el temporal de
   la sesión. El lote ("Generar todos") guarda los PDFs en `Stock YYYY-MM-DD` junto al reporte.
   Para conservar el PDF de un área sola alcanza con generar el lote con esa única área marcada.
-- **"Imprimir"** imprime **solo el área de la pestaña activa** a la **impresora predeterminada**,
-  con un diálogo de confirmación que indica área y cantidad de páginas. No se agrega selector de
-  impresora ni de tamaño de papel en esta versión: reduce el riesgo de romper impresoras comunes.
+- **"Imprimir"** imprime **solo el área de la pestaña activa** y abre el diálogo de impresión de
+  Windows para elegir impresora, copias, rango de páginas y propiedades (papel, orientación,
+  calidad). El diálogo reemplaza la confirmación previa; si se cancela no se envía nada. Ver
+  `2026-10-25-stocky-dialogo-impresion-design.md` (reemplaza la decisión anterior de imprimir
+  directo a la predeterminada sin selector).
 - **xlsx**: se mantiene la posibilidad de guardarlo, pero se desacopla del PDF (ver pregunta
   abierta al final). El lote rápido debe producir PDFs, no xlsx, para no arrastrar los ~3,6 s por
   área que cuesta openpyxl.
