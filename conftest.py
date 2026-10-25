@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from stocky.models import StockReport, StockRow  # noqa: E402
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def root():
     import tkinter as tk
 
