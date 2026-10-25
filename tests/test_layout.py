@@ -69,3 +69,21 @@ def test_precio_y_codigo_no_se_parten_a_16(report_mini):
 def test_el_encabezado_extra_no_se_duplica_en_el_titulo(report_mini):
     doc = build_document(report_mini, 9, Formato(extra_header="TURNO NOCHE"))
     assert "TURNO NOCHE" not in doc.title
+
+
+def test_codigo_alternativo_no_se_parte_a_16(report_mini):
+    report_mini.rows = [
+        StockRow(
+            9, "X", "00001234", "00200026726766", "ITEM", 1, 1, 1, 1, 100, 0,
+            ["07501068898989"],
+        )
+    ]
+    doc = build_document(report_mini, 9, Formato(font_size=16))
+    alt = [
+        cell
+        for row in doc.pages[0].rows
+        for cell in row.cells
+        if cell.lines[0].text == "07501068898989"
+    ]
+    assert len(alt) == 1
+    assert [line.text for line in alt[0].lines] == ["07501068898989"]

@@ -277,7 +277,7 @@ La rama `stocky-rapida-liviana` reemplazó el camino Excel/COM por uno nativo.
 
 | Medición | Antes | Ahora |
 | --- | --- | --- |
-| Tests | 62 | **117** (13,2 s) |
+| Tests | 62 | **122** (15,6 s) |
 | `read_report` 30.424 filas (.xlsx) | 2,09 s (mediana) | **1,75 s** |
 | `read_report` 32.501 filas (.csv) | — | **0,31 s** |
 | `build_document` área 28 (3.685 filas) | — | **0,48 s** (10 pt) / 1,99 s (16 pt) |
@@ -331,6 +331,21 @@ se corrigieron antes de integrar:
 - **Diálogo de impresión**: los errores de `CommDlgExtendedError` se traducen
   («No hay una impresora predeterminada configurada», etc.) y los handles
   `hDevMode`/`hDevNames` se liberan también en el camino de error.
+
+Una segunda revisión, acotada a esos arreglos, encontró cuatro importantes:
+
+- **Áreas durante un trabajo**: los checkboxes y «Todas»/«Las de siempre» se
+  deshabilitan mientras se imprime o se genera el lote; si algo los toca, el
+  estado se revierte y no se borra el PDF de una impresión encolada.
+- **Mensajes finales**: el refresco pendiente se reprograma solo si hubo un
+  cambio real (`_preview_pending`) y conserva el «Listo» o el «enviada a la
+  impresora» al terminar, en vez de pisarlo a los 150 ms.
+- **Generaciones huérfanas**: cada refresco descarta los `area-NN-*.pdf` viejos
+  o de trabajos cancelados; el código alternativo tampoco se parte a 16 pt.
+- **Cierre y pestañas**: la remoción de pestañas tolera errores de Tk y
+  `JobRunner.is_alive` reemplaza el acceso al hilo privado al decidir si se
+  puede borrar el temporal. Tests nuevos cubren lote real, cierre imprimiendo,
+  limpieza de generaciones y bloqueo de áreas.
 
 ### Pendientes de verificación manual
 

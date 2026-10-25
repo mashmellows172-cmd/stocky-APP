@@ -246,4 +246,71 @@ def test_cerrar_con_trabajo_en_vuelo_no_falla(report_mini, tmp_path, app_root):
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     app._refresh_preview()
     app._on_close()
-    assert not app._runner._thread.is_alive()
+    assert not app._runner.is_alive
+
+
+def test_lote_real_escribe_pdfs_y_conserva_el_mensaje(report_mini, tmp_path, monkeypatch, app_root):
+    monkeypatch.setattr(ui.os, "startfile", lambda _path: None)
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        assert _pump(app.root, lambda: 9 in app._previews)
+        app._generate_all()
+        assert _pump(app.root, lambda: not app._batch_active, timeout=10)
+        pdfs = list(app._batch_folder.glob("*.pdf"))
+        assert len(pdfs) == 1 and pdfs[0].stat().st_size > 0
+        # El refresco que quedó pendiente no debe tapar el «Listo».
+        _pump(app.root, lambda: False, timeout=0.5)
+        assert app.status_render.cget("text").startswith("Listo")
+    finally:
+        app._on_close()
+
+
+def test_limpiar_generaciones_viejas_de_la_vista_previa(report_mini, tmp_path, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._refresh_preview()
+        assert _pump(app.root, lambda: 9 in app._previews)
+        first = app._previews[9].pdf
+        huerfano = app.temp_dir / "area-09-999.pdf"
+        huerfano.write_bytes(b"%PDF")
+        app.v_size.set(11)
+        app._refresh_preview()
+        assert _pump(app.root, lambda: 9 in app._previews and app._previews[9].pdf != first)
+        assert not huerfano.exists()
+        assert len(list(app.temp_dir.glob("area-09-*.pdf"))) == 1
+    finally:
+        app._on_close()
+
+
+def test_durante_la_impresion_no_se_tocan_las_areas(report_mini, tmp_path, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._refresh_preview()
+        assert _pump(app.root, lambda: 9 in app._previews)
+        pdf = app._previews[9].pdf
+        app._printing = True
+        app.area_vars[9].set(False)
+        app._on_area_toggle()
+        assert app.selection == [9]
+        assert app.area_vars[9].get() is True
+        assert pdf.exists()
+    finally:
+        app._printing = False
+        app._on_close()
+
+
+def test_cerrar_imprimiendo_pide_confirmacion(report_mini, tmp_path, monkeypatch, app_root):
+    preguntas: list[str] = []
+    monkeypatch.setattr(
+        ui.messagebox, "askokcancel", lambda title, text, parent=None: preguntas.append(text) or False
+    )
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    tmp = app.temp_dir
+    try:
+        app._printing = True
+        app._on_close()
+        assert preguntas and "imprimiendo" in preguntas[0]
+        assert tmp.exists()
+    finally:
+        app._printing = False
+        app._on_close()

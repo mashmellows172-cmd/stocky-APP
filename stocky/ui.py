@@ -77,6 +77,10 @@ class App:
         self._canvases: dict[int, PreviewCanvas] = {}
         self._previews: dict[int, PreviewState] = {}
         self._printing = False
+        self._preview_pending = False
+        self._held_status: tuple[str, bool] | None = None
+        self._last_status: tuple[str, bool] = ("Listo", False)
+        self._area_widgets: list[tk.Widget] = []
         self._seq = 0
         self._rebuilding_tabs = False
         self._batch_active = False
@@ -235,13 +239,17 @@ class App:
                 command=self._on_area_toggle,
             )
             check.grid(row=row, column=0, columnspan=2, sticky="w")
+            self._area_widgets.append(check)
             row += 1
 
         row += 1
-        ttk.Button(inner, text="Todas", style="Ghost.TButton", command=self._select_all).grid(
-            row=row, column=0, sticky="ew", pady=(4, 2))
-        ttk.Button(inner, text="Las de siempre", style="Ghost.TButton", command=self._select_default).grid(
-            row=row, column=1, sticky="ew", pady=(4, 2), padx=(4, 0))
+        todas = ttk.Button(inner, text="Todas", style="Ghost.TButton", command=self._select_all)
+        todas.grid(row=row, column=0, sticky="ew", pady=(4, 2))
+        siempre = ttk.Button(
+            inner, text="Las de siempre", style="Ghost.TButton", command=self._select_default
+        )
+        siempre.grid(row=row, column=1, sticky="ew", pady=(4, 2), padx=(4, 0))
+        self._area_widgets.extend((todas, siempre))
         row += 1
         ttk.Button(inner, text="Guardar como preset", style="Ghost.TButton", command=self._save_preset).grid(
             row=row, column=0, columnspan=2, sticky="ew", pady=(2, 2))
@@ -306,6 +314,8 @@ class App:
         state = ["!disabled"] if enabled else ["disabled"]
         for button in (self.open_button, self.excel_button, self.print_button):
             button.state(state)
+        for widget in self._area_widgets:
+            widget.state(state)
         if include_generate:
             self.generate_button.state(state)
 
@@ -319,6 +329,7 @@ class App:
         hover.bind("<Leave>", lambda _event: canvas.unbind_all("<MouseWheel>"))
 
     def _set_status(self, text: str, error: bool = False) -> None:
+        self._last_status = (text, error)
         self.status_render.configure(text=text, foreground=COLORS["danger"] if error else COLORS["muted"])
 
     def _sync_format(self) -> None:
@@ -372,6 +383,11 @@ class App:
         self._on_area_toggle()
 
     def _on_area_toggle(self) -> None:
+        if self._batch_active or self._printing:
+            # Los controles están deshabilitados; si algo los tocó, se revierte.
+            for area, variable in self.area_vars.items():
+                variable.set(area in self.selection)
+            return
         self.selection = [area for area, variable in self.area_vars.items() if variable.get()]
         if self.selection and self.current_area not in self.selection:
             self.current_area = self.selection[0]
@@ -386,19 +402,24 @@ class App:
             for area, frame in list(self._tabs.items()):
                 if area in wanted:
                     continue
-                self.notebook.forget(frame)
                 canvas = self._canvases.pop(area, None)
                 if canvas is not None:
-                    canvas.clear()  # suelta el PDF antes de borrarlo
-                self._area_of_tab.pop(frame, None)
-                frame.destroy()
-                del self._tabs[area]
-                state = self._previews.pop(area, None)
-                if state is not None:
                     try:
-                        state.pdf.unlink(missing_ok=True)
-                    except OSError:
+                        canvas.clear()  # suelta el PDF antes de borrarlo
+                    except tk.TclError:
                         pass
+                self._area_of_tab.pop(frame, None)
+                try:
+                    self.notebook.forget(frame)
+                except tk.TclError:
+                    pass
+                try:
+                    frame.destroy()
+                except tk.TclError:
+                    pass
+                self._tabs.pop(area, None)
+                self._previews.pop(area, None)
+                self._drop_old_pdfs(area)
 
             for position, area in enumerate(wanted):
                 if area in self._tabs:
@@ -447,6 +468,8 @@ class App:
 
     def _schedule(self, *_args) -> None:
         if self._batch_active or self._printing:
+            # El cambio no se pierde: se refresca cuando termine el trabajo.
+            self._preview_pending = True
             return
         if self._after is not None:
             try:
@@ -464,6 +487,13 @@ class App:
             pass
         self._after = None
 
+    def _schedule_after_job(self) -> None:
+        """Reprograma el refresco que quedó pendiente y conserva el mensaje final."""
+        if not self._preview_pending:
+            return
+        self._held_status = self._last_status
+        self._schedule()
+
     def _fmt_hash(self) -> str:
         return json.dumps(self.fmt.to_dict(), sort_keys=True)
 
@@ -473,7 +503,9 @@ class App:
     def _refresh_preview(self) -> None:
         self._cancel_scheduled()
         if self._batch_active or self._printing:
+            self._preview_pending = True
             return
+        self._preview_pending = False
         self._sync_format()
         if not self.selection:
             self._set_status("Marca al menos un área para ver la vista previa")
@@ -496,47 +528,57 @@ class App:
             document = build_document(self.report, area, fmt)
             if document is None:
                 return area, None, path, 0, fmt_hash
-            pdf = write_pdf(document, path)
+            try:
+                pdf = write_pdf(document, path)
+            except Exception:
+                # No dejar un PDF a medias si la escritura falló.
+                path.unlink(missing_ok=True)
+                raise
             return area, document, Path(pdf), len(document.pages), fmt_hash
 
         self._runner.submit(work, self._on_preview)
 
+    def _drop_old_pdfs(self, area: int, keep: Path | None = None) -> None:
+        """Borra generaciones viejas del área; los trabajos cancelados dejan archivos."""
+        for path in self.temp_dir.glob(f"area-{area:02d}-*.pdf"):
+            if keep is not None and path == keep:
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     def _on_preview(self, result) -> None:
         if isinstance(result, Exception):
+            self._held_status = None
             self._set_status(f"No se pudo generar la vista previa: {result}", error=True)
             return
         area, document, pdf, pages, fmt_hash = result
         canvas = self._canvases.get(area)
         if document is None:
-            previous = self._previews.pop(area, None)
+            self._previews.pop(area, None)
             if canvas is not None:
                 canvas.clear()
-            if previous is not None:
-                try:
-                    previous.pdf.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            self._drop_old_pdfs(area)
             self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
             return
         if canvas is None:
-            try:
-                pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
+            self._drop_old_pdfs(area)
             return
-        previous = self._previews.get(area)
         canvas.set_document(pdf, pages)  # cierra el PDF anterior antes de abrir el nuevo
         state = PreviewState(pdf=pdf, pages=pages, fmt_hash=fmt_hash, canvas=canvas)
         self._previews[area] = state
-        if previous is not None and previous.pdf != pdf:
-            try:
-                previous.pdf.unlink(missing_ok=True)
-            except OSError:
-                pass
+        self._drop_old_pdfs(area, keep=pdf)
         if area == self.current_area:
             self._show_preview_status(area, state)
 
     def _show_preview_status(self, area: int, state: PreviewState) -> None:
+        if self._held_status is not None:
+            # Un refresco pendiente no debe tapar el mensaje del lote o la impresión.
+            text, error = self._held_status
+            self._held_status = None
+            self._set_status(text, error=error)
+            return
         pages = state.pages
         self._set_status(
             f"Área {area:02d} · {pages} página{'s' if pages != 1 else ''} · {header_label(area)}"
@@ -661,16 +703,18 @@ class App:
         def done(result) -> None:
             self._printing = False
             self._set_actions_enabled(True)
-            self._schedule()
             settings.release()
             if isinstance(result, Exception):
                 self._set_status(f"No se pudo imprimir: {result}", error=True)
-                return
-            printed_area, printed = result
-            self._set_status(
-                f"Área {printed_area:02d} enviada a la impresora"
-                + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
-            )
+            else:
+                printed_area, printed = result
+                self._set_status(
+                    f"Área {printed_area:02d} enviada a la impresora"
+                    + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
+                )
+            if self._preview_pending:
+                # Recién ahora el hilo de impresión dejó de bloquear el refresco.
+                self._schedule_after_job()
 
         try:
             self._runner.submit(work, done)
@@ -692,6 +736,7 @@ class App:
             self._set_status("Marca al menos un área", error=True)
             return
 
+        self._preview_pending = self._preview_pending or self._after is not None
         self._cancel_scheduled()
         self._batch_active = True
         self._batch_canceled = False
@@ -753,13 +798,11 @@ class App:
         self._batch_active = False
         self.generate_button.configure(text="Generar todos")
         self._set_actions_enabled(True)
-        self._schedule()
         total = len(self._batch_areas)
+        folder = self._batch_folder
         if self._batch_canceled:
             self._set_status(f"Generación cancelada ({self._batch_made} de {total})", error=True)
-            return
-        folder = self._batch_folder
-        if self._batch_errors:
+        elif self._batch_errors:
             self._set_status(
                 f"Listo: {self._batch_made} de {total} área(s) en {folder.name}. Avisos: "
                 + " | ".join(self._batch_errors),
@@ -774,6 +817,9 @@ class App:
                 os.startfile(str(folder))
             except OSError:
                 pass
+        if self._preview_pending:
+            # Solo si el usuario cambió algo mientras se generaba el lote.
+            self._schedule_after_job()
 
     # ------------------------------------------------------------------- cierre
 
@@ -813,7 +859,7 @@ class App:
             except tk.TclError:
                 pass
         # Si la impresión sigue en vuelo, no se borra el PDF que está leyendo.
-        if not self._runner._thread.is_alive():
+        if not self._runner.is_alive:
             shutil.rmtree(self.temp_dir, ignore_errors=True)
         try:
             self.root.destroy()

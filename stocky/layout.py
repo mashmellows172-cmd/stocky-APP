@@ -245,7 +245,9 @@ def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool) -> Row:
     size = float(max(6, fmt.font_size - 2))
     cells = [Cell([TextLine("", size)], column.align) for column in columns]
     code_index = next(index for index, column in enumerate(columns) if column.key == "codigo")
-    cells[code_index] = Cell([TextLine(alt, size)], "center")
+    width = max(1.0, columns[code_index].width - 2 * CELL_PADDING)
+    # Igual que la fila principal: el código alternativo no se parte en dos.
+    cells[code_index] = Cell([_fit_line(alt, width, size, fmt.font_family)], "center")
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
     height = round(max(_mm(size) * 1.2, nominal * 0.8), 3)
     return Row(cells=cells, height=height, zebra=zebra)

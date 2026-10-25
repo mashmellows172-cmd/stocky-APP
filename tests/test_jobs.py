@@ -45,10 +45,11 @@ def test_trabajo_viejo_no_entrega_si_hay_uno_nuevo(root):
 def test_shutdown_no_deja_hilos(root):
     runner = JobRunner(root)
     try:
+        assert runner.is_alive
         runner.submit(lambda: 1, lambda value: None)
         _pump(root, lambda: False, timeout=0.2)
         runner.shutdown()
-        assert not runner._thread.is_alive()
+        assert not runner.is_alive
     finally:
         runner.shutdown()
 

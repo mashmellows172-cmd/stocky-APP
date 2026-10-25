@@ -55,6 +55,11 @@ class JobRunner:
                 return True
         return not self._results.empty()
 
+    @property
+    def is_alive(self) -> bool:
+        """True mientras el hilo de trabajo siga vivo (para no borrar archivos en uso)."""
+        return self._thread.is_alive()
+
     def shutdown(self, timeout: float = 3.0) -> None:
         with self._condition:
             if self._closed:
