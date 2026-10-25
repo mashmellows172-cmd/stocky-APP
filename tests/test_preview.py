@@ -1,29 +1,45 @@
-import io
+import pypdfium2 as pdfium
 
-import stocky.preview as preview
-from stocky.preview import clear_cache, render_pages
-
-
-def test_renderiza_una_pagina_como_png(pdf_mini):
-    pages = render_pages(pdf_mini)
-    assert len(pages) == 1
-    assert pages[0][:8] == b"\x89PNG\r\n\x1a\n"
+from stocky.preview import PreviewCanvas
 
 
-def test_cache_no_relee_el_mismo_pdf(pdf_mini, monkeypatch):
-    clear_cache()
-    primera = render_pages(pdf_mini)
-
-    def explode(path):
-        raise AssertionError("releyó")
-
-    monkeypatch.setattr(preview, "_open_pdf", explode)
-    assert render_pages(pdf_mini) == primera
+def _page_count(path) -> int:
+    document = pdfium.PdfDocument(str(path))
+    try:
+        return len(document)
+    finally:
+        document.close()
 
 
-def test_escala_mayor_da_mas_pixeles(pdf_mini):
-    from PIL import Image
+def test_preview_carga_solo_paginas_visibles(pdf_300, root):
+    canvas = PreviewCanvas(root)
+    canvas.pack()
+    canvas.configure(width=420, height=500)
+    root.update_idletasks()
+    canvas.set_document(pdf_300, page_count=8)
+    root.update()
+    assert 1 <= len(canvas.loaded_pages) <= 3
 
-    chica = Image.open(io.BytesIO(render_pages(pdf_mini, scale=1.0)[0])).size
-    grande = Image.open(io.BytesIO(render_pages(pdf_mini, scale=2.0)[0])).size
-    assert grande[0] > chica[0]
+
+def test_preview_libera_paginas_lejanas(pdf_1200, root):
+    canvas = PreviewCanvas(root)
+    canvas.pack()
+    canvas.configure(width=420, height=500)
+    root.update()
+    total = _page_count(pdf_1200)
+    canvas.set_document(pdf_1200, page_count=total)
+    for i in range(0, total, 2):
+        canvas.yview_moveto(min(1.0, i / total))
+        root.update()
+    assert len(canvas.loaded_pages) <= 12
+
+
+def test_preview_cambia_de_documento_limpia_cache(pdf_mini, pdf_300, root):
+    canvas = PreviewCanvas(root)
+    canvas.pack()
+    root.update()
+    canvas.set_document(pdf_mini, 1)
+    root.update()
+    canvas.set_document(pdf_300, 8)
+    root.update()
+    assert canvas.loaded_pages <= {0}

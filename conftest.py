@@ -8,6 +8,36 @@ sys.path.insert(0, str(Path(__file__).parent))
 from stocky.models import StockReport, StockRow  # noqa: E402
 
 
+@pytest.fixture
+def root():
+    import tkinter as tk
+
+    window = tk.Tk()
+    window.withdraw()
+    try:
+        yield window
+    finally:
+        window.destroy()
+
+
+def _pdf_fixture(report: StockReport, path: Path) -> Path:
+    from stocky.layout import build_document
+    from stocky.pdfgen import write_pdf
+    from stocky.presets import Formato
+
+    document = build_document(report, 9, Formato())
+    assert document is not None
+    return write_pdf(document, path)
+
+
+def _rows(quantity: int) -> list[StockRow]:
+    return [
+        StockRow(9, "X", f"{i:08d}", f"0020{i:010d}", f"ITEM {i}", 1, 1, 1, 1, 100, 0)
+        for i in range(quantity)
+    ]
+
+
+
 def _row(area: int, desc: str, disponible: int, plu: str, barcode: str, precio: int = 1000, alt=None) -> StockRow:
     return StockRow(
         area=area,
@@ -49,9 +79,27 @@ def xlsx_mini(report_mini, tmp_path) -> Path:
 
 
 @pytest.fixture
-def pdf_mini(xlsx_mini, tmp_path):
-    from stocky.pdf import excel_available, export_pdf
+def pdf_mini(report_mini, tmp_path) -> Path:
+    return _pdf_fixture(report_mini, tmp_path / "mini.pdf")
 
-    if not excel_available():
-        pytest.skip("sin Excel")
-    return export_pdf(xlsx_mini, tmp_path / "mini.pdf")
+
+@pytest.fixture
+def pdf_300(tmp_path) -> Path:
+    report = StockReport(
+        dependencia="10 MAIPU",
+        fecha="17/06/2026",
+        hora="10:06:36",
+        rows=_rows(300),
+    )
+    return _pdf_fixture(report, tmp_path / "p300.pdf")
+
+
+@pytest.fixture
+def pdf_1200(tmp_path) -> Path:
+    report = StockReport(
+        dependencia="10 MAIPU",
+        fecha="17/06/2026",
+        hora="10:06:36",
+        rows=_rows(1200),
+    )
+    return _pdf_fixture(report, tmp_path / "p1200.pdf")
