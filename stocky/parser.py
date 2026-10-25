@@ -8,6 +8,7 @@ el reporte en columnas. En todos los casos produce el mismo ``StockReport``.
 from __future__ import annotations
 
 import re
+from itertools import chain, islice
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -213,21 +214,34 @@ def read_report(path: Path) -> StockReport:
     workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
     try:
         sheet = workbook.active
-        rows = list(sheet.iter_rows(values_only=True))
+        rows = sheet.iter_rows(values_only=True)
+        probe = list(islice(rows, 60))
+
+        if _looks_like_table(probe):
+            report = parse_table_rows(chain(probe, rows))
+        else:
+            saw_pipe = False
+
+            def lines():
+                nonlocal saw_pipe
+                for row in chain(probe, rows):
+                    cells = [str(cell) for cell in row if cell is not None]
+                    if not cells:
+                        continue
+                    line = "".join(cells)
+                    saw_pipe = saw_pipe or "|" in line
+                    yield line
+
+            try:
+                report = parse_rows(lines())
+            except ParseError:
+                if not saw_pipe:
+                    raise ParseError(
+                        "Formato no soportado: no parece un Listado de existencias"
+                    ) from None
+                raise
     finally:
         workbook.close()
-
-    if _looks_like_table(rows):
-        report = parse_table_rows(rows)
-    else:
-        lines = []
-        for row in rows:
-            cells = [str(cell) for cell in row if cell is not None]
-            if cells:
-                lines.append("".join(cells))
-        if not any("|" in line for line in lines):
-            raise ParseError("Formato no soportado: no parece un Listado de existencias")
-        report = parse_rows(lines)
 
     report.source = path
     return report

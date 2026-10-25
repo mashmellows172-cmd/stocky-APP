@@ -152,6 +152,30 @@ def test_cerrar_limpia_temporales(report_mini, tmp_path, app_root):
     assert not tmp.exists()
 
 
+def test_cerrar_libera_el_pdf_para_borrar_el_temporal(report_mini, tmp_path, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._refresh_preview()
+        assert _pump(
+            app.root,
+            lambda: 9 in app._previews and bool(app._canvases[9].loaded_pages),
+        )
+        tmp = app.temp_dir
+    finally:
+        app._on_close()
+    assert not tmp.exists()
+
+
+def test_arranque_limpia_temporales_viejos(report_mini, tmp_path, monkeypatch, app_root):
+    llamadas: list[int] = []
+    monkeypatch.setattr(ui, "cleanup_stale", lambda: llamadas.append(1))
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        assert llamadas == [1]
+    finally:
+        app._on_close()
+
+
 def test_cerrar_con_trabajo_en_vuelo_no_falla(report_mini, tmp_path, app_root):
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     app._refresh_preview()

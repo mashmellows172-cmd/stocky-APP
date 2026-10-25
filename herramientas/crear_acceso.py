@@ -52,7 +52,7 @@ def main() -> int:
     acceso = crear_acceso(icono=icono)
     print(f"Ícono: {icono}")
     print(f"Acceso directo: {acceso}")
-    print("Arrastra el reporte .xlsx sobre el acceso directo para abrir el panel.")
+    print("Arrastra el reporte .xlsx o .csv sobre el acceso directo para abrir el panel.")
     return 0
 
 

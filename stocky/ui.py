@@ -22,7 +22,8 @@ from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
 from .preview import PreviewCanvas
 from .printing import PrintError, ask_print_settings, print_pdf
 from .theme import COLORS, apply as apply_theme
-from .ui_state import DEFAULT_AREAS, initial_selection, resolve_font, status_text
+from .tempfiles import cleanup_stale
+from .ui_state import DEFAULT_AREAS, _miles, initial_selection, resolve_font, status_text
 
 DENSITIES = {"Compacta": "compacta", "Normal": "normal", "Amplia": "amplia"}
 FILLS = {"Sin color": "ninguna", "Gris": "gris", "Verde": "verde"}
@@ -54,10 +55,6 @@ def _label(mapping: dict[str, object], value) -> str:
     return next(iter(mapping))
 
 
-def _miles(number: int) -> str:
-    return f"{number:,}".replace(",", ".")
-
-
 class App:
     def __init__(self, report: StockReport, source: Path, root: tk.Tk) -> None:
         self.report = report
@@ -71,6 +68,7 @@ class App:
         areas = sorted(report.areas())
         self.current_area = self.selection[0] if self.selection else (areas[0] if areas else 0)
 
+        cleanup_stale()
         self.temp_dir = Path(tempfile.mkdtemp(prefix="stocky_"))
         self._after: str | None = None
         self._runner = JobRunner(root)
@@ -736,6 +734,12 @@ class App:
         self.cfg.last_folder = str(output_dir(self.report, self.source))
         self._save_config()
         self._runner.shutdown()
+        # PDFium mantiene abierto el PDF: hay que soltarlo antes de borrar.
+        for canvas in self._canvases.values():
+            try:
+                canvas.clear()
+            except tk.TclError:
+                pass
         shutil.rmtree(self.temp_dir, ignore_errors=True)
         try:
             self.root.destroy()

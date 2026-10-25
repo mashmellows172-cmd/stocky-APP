@@ -254,3 +254,55 @@ Entorno:
 → EXCEL.EXE /automation -Embedding: 2 procesos vivos desde 22-10-2026
 → dist/Stocky.exe: 34.1 MB
 ```
+
+---
+
+## 8. Cierre post-rediseño (2026-10-25)
+
+La rama `stocky-rapida-liviana` reemplazó el camino Excel/COM por uno nativo.
+**Excel ya no es requisito** para abrir, previsualizar, generar PDF ni imprimir.
+
+### Qué cambió frente a esta auditoría
+
+| Hallazgo | Estado |
+| --- | --- |
+| F-05 / P-05 temporales y parser lento | Resuelto: parser por streaming y limpieza de `%TEMP%\stocky_*`. |
+| F-03 / P-01 preview regenerada al cambiar de pestaña | Resuelto: un PDF por área y canvas que renderiza solo páginas visibles. |
+| P-03 / F-06 trabajos concurrentes | Resuelto: un `JobRunner` cancelable con entrega en el hilo de Tk. |
+| P-06 bordes del xlsx | Resuelto: con ambos estilos en «ninguno» solo se marca el encabezado. |
+| F-01 dependencia de Excel | Eliminada: PDF con fpdf2, impresión con `PrintDlgW`, entrada `.xlsx`/`.csv`. |
+| P-02 / F-02 lote e impresión | Lote de PDFs con progreso/cancelación; impresión del área activa con diálogo de Windows. |
+
+### Métricas
+
+| Medición | Antes | Ahora |
+| --- | --- | --- |
+| Tests | 62 | **109** (12,6 s) |
+| `read_report` 30.424 filas (.xlsx) | 2,09 s (mediana) | **1,75 s** |
+| `read_report` 32.501 filas (.csv) | — | **0,31 s** |
+| `build_workbook` área 28, sin bordes | 1,17 s | **0,42 s** |
+| PDF área 28 (3.685 filas, 92 páginas) | 1,806 s | **1,038 s** |
+| PDF área 09 | 0,181 s | **0,104 s** |
+| `import stocky.app` | 0,96 s con UI | **0,032 s** (sin `openpyxl` ni Tk) |
+| `%TEMP%\stocky_*` | 58 carpetas, 9,2 MB | **0** tras el cierre |
+| `dist/Stocky.exe` | 34,1 MB | **38,9 MB** (onefile, sin Excel) |
+
+El CSV real (`stock 23-10.csv`, CP1252, pipes, 8.096.400 bytes) se lee completo
+con 32.501 filas, 66 áreas, 4.111 códigos alternativos y 0 líneas desconocidas.
+La salida PDF optimizada es **pixel-idéntica** a la anterior (comparación con
+pypdfium2 en las páginas 1, media y última de las áreas 09 y 28).
+
+### Impresión nativa
+
+`PrintDlgW` (`ctypes`) devuelve el HDC configurado por el usuario: impresora,
+copias, rango y propiedades del papel. Cada página se rasteriza a 300 dpi y se
+escala al área imprimible sin recortes. Se liberan `hDevMode`, `hDevNames` y el
+DC. El smoke test con el `.exe` abrió el CSV real, mostró la ventana y cerró
+limpio: el proceso hijo salió, no quedaron procesos ni temporales.
+
+### Pendientes de verificación manual
+
+- Imprimir en una **impresora real** (el diálogo y el DC están verificados; falta
+  el papel).
+- Comparar visualmente los PDF 9, 28 y 99 contra los que generaba la versión con
+  Excel antes de retirar `stocky/pdf.py`.

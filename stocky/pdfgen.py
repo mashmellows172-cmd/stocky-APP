@@ -34,6 +34,19 @@ class _Writer:
         regular, bold = font_files(document.fmt.font_family)
         self.pdf.add_font(FONT_NAME, "", str(regular))
         self.pdf.add_font(FONT_NAME, "B", str(bold))
+        self._font_key: tuple[str, float] | None = None
+        self._text_color: tuple[int, int, int] | None = None
+
+    def _set_font(self, style: str, size: float) -> None:
+        key = (style, size)
+        if key != self._font_key:
+            self.pdf.set_font(FONT_NAME, style, size)
+            self._font_key = key
+
+    def _set_text_color(self, color: tuple[int, int, int]) -> None:
+        if color != self._text_color:
+            self.pdf.set_text_color(*color)
+            self._text_color = color
 
     # ------------------------------------------------------------------ bloques
     def _title(self) -> None:
@@ -45,23 +58,23 @@ class _Writer:
         pdf.set_line_width(0.9)
         pdf.line(x, y + doc.title_h, doc.page_width - x, y + doc.title_h)
 
-        pdf.set_font(FONT_NAME, "B", doc.title_size)
-        pdf.set_text_color(*TEXT_COLOR)
+        self._set_font("B", doc.title_size)
+        self._set_text_color(TEXT_COLOR)
         pdf.set_xy(x + 2.5, y)
         pdf.cell(doc.page_width - 2 * x - 5, doc.title_h, doc.title, align="L")
 
         extra = doc.fmt.extra_header.strip()
         if extra:
             size = max(9.0, doc.title_size * 0.72)
-            pdf.set_font(FONT_NAME, "B", size)
-            pdf.set_text_color(*ACCENT)
+            self._set_font("B", size)
+            self._set_text_color(ACCENT)
             pdf.set_xy(x + 2.5, y)
             pdf.cell(doc.page_width - 2 * x - 5, doc.title_h, extra, align="R")
 
     def _meta(self) -> None:
         doc, pdf = self.doc, self.pdf
-        pdf.set_font(FONT_NAME, "", doc.meta_size)
-        pdf.set_text_color(*META_COLOR)
+        self._set_font("", doc.meta_size)
+        self._set_text_color(META_COLOR)
         pdf.set_xy(doc.margin + 1, doc.margin + doc.title_h)
         pdf.cell(doc.page_width - 2 * doc.margin - 2, doc.meta_h, doc.meta, align="L")
 
@@ -73,8 +86,8 @@ class _Writer:
             pdf.set_fill_color(*fill)
             pdf.rect(doc.margin, y, doc.page_width - 2 * doc.margin, doc.header_h, style="F")
 
-        pdf.set_font(FONT_NAME, "B", doc.body_size)
-        pdf.set_text_color(*TEXT_COLOR)
+        self._set_font("B", doc.body_size)
+        self._set_text_color(TEXT_COLOR)
         x = doc.margin
         for column in doc.columns:
             pdf.set_xy(x, y)
@@ -83,15 +96,26 @@ class _Writer:
         return y + doc.header_h
 
     def _cell_text(self, x: float, y: float, width: float, height: float, cell) -> None:
+        # El layout ya cort? el texto y fij? la alineaci?n; ``text`` evita el
+        # costo de ``cell`` (estado gr?fico y ajuste de l?nea) por cada celda.
         pdf = self.pdf
+        margin = pdf.c_margin
+        align = cell.align[0].upper()
         block = sum(_mm(line.size) * LINE_FACTOR for line in cell.lines)
         line_y = y + max(0.0, (height - block) / 2)
         for line in cell.lines:
             line_h = _mm(line.size) * LINE_FACTOR
-            pdf.set_font(FONT_NAME, "", line.size)
-            pdf.set_text_color(*TEXT_COLOR)
-            pdf.set_xy(x, line_y)
-            pdf.cell(width, line_h, line.text, align=cell.align[0].upper())
+            self._set_font("", line.size)
+            self._set_text_color(TEXT_COLOR)
+            text_width = pdf.get_string_width(line.text)
+            if align == "R":
+                dx = width - margin - text_width
+            elif align == "C":
+                dx = (width - text_width) / 2
+            else:
+                dx = margin
+            baseline = line_y + line_h / 2 + 0.3 * pdf.font_size
+            pdf.text(x + dx, baseline, line.text)
             line_y += line_h
 
     def _borders(self, x: float, y: float, width: float, height: float, style: str) -> None:
@@ -137,8 +161,8 @@ class _Writer:
     def _footer(self, page_number: int) -> None:
         doc, pdf = self.doc, self.pdf
         y = doc.page_height - doc.margin - doc.footer_h
-        pdf.set_font(FONT_NAME, "", doc.meta_size)
-        pdf.set_text_color(*META_COLOR)
+        self._set_font("", doc.meta_size)
+        self._set_text_color(META_COLOR)
         pdf.set_xy(doc.margin + 1, y)
         pdf.cell(doc.page_width - 2 * doc.margin - 2, doc.footer_h, doc.footer_left, align="L")
         pdf.set_xy(doc.margin + 1, y)

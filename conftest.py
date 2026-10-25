@@ -14,6 +14,15 @@ def config_aislada(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
 
 
+@pytest.fixture(autouse=True)
+def temp_aislado(tmp_path_factory, monkeypatch):
+    """Los temporales de la app no deben tocar el %TEMP% real."""
+    import tempfile
+
+    base = tmp_path_factory.mktemp("sistema-temp")
+    monkeypatch.setattr(tempfile, "tempdir", str(base))
+
+
 @pytest.fixture(scope="session")
 def root():
     import tkinter as tk
