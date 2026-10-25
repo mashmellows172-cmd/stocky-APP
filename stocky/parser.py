@@ -1,7 +1,8 @@
 """Parser del reporte "LISTADO DE EXISTENCIAS" del SAI.
 
-Acepta dos formatos y los detecta solo: el histórico con campos separados por
-``|`` y el reporte en columnas. En ambos casos produce el mismo ``StockReport``.
+Acepta tres entradas y las detecta solo: el histórico con campos separados por
+``|`` en texto (``.csv``, CP1252 o UTF-8), el mismo formato dentro de Excel y
+el reporte en columnas. En todos los casos produce el mismo ``StockReport``.
 """
 
 from __future__ import annotations
@@ -189,8 +190,26 @@ def parse_rows(lines: Iterable[str]) -> StockReport:
     return report
 
 
+def _decode_text(raw: bytes) -> str:
+    """El SAI exporta en CP1252, pero también aceptamos UTF-8 con BOM."""
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")  # pragma: no cover - latin-1 nunca falla
+
+
 def read_report(path: Path) -> StockReport:
     path = Path(path)
+    if path.suffix.lower() == ".csv":
+        lines = _decode_text(path.read_bytes()).splitlines()
+        if not any("|" in line for line in lines):
+            raise ParseError("Formato no soportado: no parece un Listado de existencias")
+        report = parse_rows(lines)
+        report.source = path
+        return report
+
     workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
     try:
         sheet = workbook.active

@@ -12,8 +12,8 @@ from stocky import ui
 from stocky.parser import ParseError, read_report
 
 USO = (
-    "Arrastra el archivo del reporte (.xlsx) sobre el ícono de Stocky, "
-    "o pásalo como argumento: python stocky/app.py <reporte.xlsx>"
+    "Arrastra el archivo del reporte (.xlsx o .csv) sobre el ícono de Stocky, "
+    "o pásalo como argumento: python stocky/app.py <reporte.xlsx|.csv>"
 )
 
 
@@ -51,7 +51,7 @@ def main(argv: list[str]) -> int:
     except ParseError as error:
         _error(f"{path}: {error}")
         return 1
-    except Exception as error:  # .xlsx corrupto, .xls antiguo, archivo que no es Excel
+    except Exception as error:  # .xlsx corrupto, .xls antiguo, archivo ilegible
         _error(f"No se pudo leer el reporte {path}: {error}")
         return 1
 

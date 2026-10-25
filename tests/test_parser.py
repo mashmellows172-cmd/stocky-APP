@@ -215,6 +215,60 @@ def test_tabla_sin_encabezado_no_se_adivina(tmp_path):
         read_report(p)
 
 
+def _write_csv(path: Path, encoding: str) -> Path:
+    lines = [
+        "  FECHA : 23/10/2026   L I S T A D O   DE   E X I S T E N C I A S",
+        "  HORA  : 10:09:35                                  PAGINA : 1",
+        "DEPENDENCIA   :   10 MAIPU",
+        "Área          :    0 ÁREA: TODOS LOS ITEMS.",
+        "",
+        ITEM_26726760,
+        CONT_07501068898989,
+        ITEM_26726760_CON_CODIGO_2,
+        ITEM_26726760_STOCK_5.replace("  1   |", "  2   |"),
+    ]
+    path.write_bytes("\r\n".join(lines).encode(encoding))
+    return path
+
+
+def test_lee_csv_cp1252(tmp_path):
+    p = _write_csv(tmp_path / "stock.csv", "cp1252")
+    report = read_report(p)
+    assert report.source == p
+    assert (report.dependencia, report.fecha, report.hora) == ("10 MAIPU", "23/10/2026", "10:09:35")
+    assert len(report.rows) == 2  # el PLU 26726760 de las áreas 1 y 2 no se fusiona
+    assert report.unknown_lines == 0
+
+
+def test_lee_csv_utf8_con_bom(tmp_path):
+    p = _write_csv(tmp_path / "stock.csv", "utf-8-sig")
+    report = read_report(p)
+    assert len(report.rows) == 2
+    assert report.rows[0].desc == "AMERICAN TOURISTER MALETA FRANKFURT."
+
+
+def test_csv_sin_pipes_lanza_error(tmp_path):
+    p = tmp_path / "otro.csv"
+    p.write_text("area,plu,descripcion\n9,123,CELULAR\n", encoding="utf-8")
+    with pytest.raises(ParseError, match="Formato no soportado"):
+        read_report(p)
+
+
+REAL_CSV = Path(r"C:\Users\victus\Downloads\stock 23-10.csv")
+
+
+@pytest.mark.slow
+@pytest.mark.skipif(not REAL_CSV.exists(), reason="archivo real no disponible")
+def test_csv_real_completo():
+    report = read_report(REAL_CSV)
+    assert len(report.rows) == 32501
+    assert len(report.areas()) == 66
+    assert report.unknown_lines == 0 and report.conflicts == 0
+    assert sum(len(row.alt_barcodes) for row in report.rows) == 4111
+    assert sum(row.disponible for row in report.rows) == 321157
+    assert (report.dependencia, report.fecha, report.hora) == ("10 MAIPU", "23/10/2026", "10:09:35")
+
+
 REAL_OCTUBRE = Path(r"C:\Users\victus\Downloads\stock19-10.xlsx")
 
 
