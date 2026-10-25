@@ -80,6 +80,23 @@ class _DialogResult:
     use_range: bool
 
 
+_DIALOG_ERRORS = {
+    0x1004: "No se pudo cargar el controlador de la impresora",
+    0x1005: "La impresora no devolvió su configuración",
+    0x1006: "La impresora no pudo inicializarse",
+    0x1007: "No hay ninguna impresora instalada",
+    0x1008: "No hay una impresora predeterminada configurada",
+    0x100B: "No se encontró la impresora elegida",
+}
+
+
+def _dialog_error(code: int) -> str:
+    message = _DIALOG_ERRORS.get(code)
+    if message:
+        return f"{message} (código {code})"
+    return f"El diálogo de impresión falló (código {code})"
+
+
 def _print_dlg(owner: int, page_count: int) -> _DialogResult | None:
     """Abre el diálogo de impresión de Windows; None si el usuario cancela."""
     dialog = PRINTDLGW()
@@ -99,18 +116,23 @@ def _print_dlg(owner: int, page_count: int) -> _DialogResult | None:
     comdlg32.PrintDlgW.restype = wintypes.BOOL
     comdlg32.CommDlgExtendedError.restype = wintypes.DWORD
 
-    if not comdlg32.PrintDlgW(ctypes.byref(dialog)):
-        error = int(comdlg32.CommDlgExtendedError())
-        if error:
-            raise PrintError(f"El diálogo de impresión falló (código {error})")
-        return None
+    accepted = bool(comdlg32.PrintDlgW(ctypes.byref(dialog)))
+    error = 0 if accepted else int(comdlg32.CommDlgExtendedError())
 
+    # El diálogo puede haber reservado DEVMODE/DEVNAMES incluso al fallar.
     kernel32 = ctypes.windll.kernel32
     kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     kernel32.GlobalFree.restype = wintypes.HGLOBAL
-    for handle in (dialog.hDevMode, dialog.hDevNames):
+    for attribute in ("hDevMode", "hDevNames"):
+        handle = getattr(dialog, attribute)
         if handle:
             kernel32.GlobalFree(handle)
+            setattr(dialog, attribute, None)
+
+    if not accepted:
+        if error:
+            raise PrintError(_dialog_error(error))
+        return None
 
     return _DialogResult(
         hdc=int(dialog.hDC or 0),

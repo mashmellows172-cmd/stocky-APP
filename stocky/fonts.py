@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from functools import lru_cache
 from pathlib import Path
 
 FONT_DIR = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
@@ -19,6 +20,7 @@ _FAMILIES: dict[str, tuple[str, str]] = {
 _DEFAULT = "segoe ui"
 
 
+@lru_cache(maxsize=16)
 def font_files(family: str) -> tuple[Path, Path]:
     """Devuelve ``(regular, bold)`` para la familia; desconocida usa Segoe UI."""
     key = (family or "").strip().lower()

@@ -47,7 +47,14 @@ def test_horizontal_y_encabezado_extra(report_mini, tmp_path):
     finally:
         doc.close()
     assert ancho > alto
-    assert "TURNO NOCHE" in _texto(out)
+    assert _texto(out).count("TURNO NOCHE") == 1
+
+
+def test_encabezados_no_se_superponen_a_16(report_mini, tmp_path):
+    out = write_pdf(_doc(report_mini, Formato(font_size=16)), tmp_path / "h.pdf")
+    texto = " ".join(_texto(out).split())
+    assert "DISPONIBLE" in texto and "PRECIO" in texto
+    assert "DISPONIBLEPRECIO" not in texto
 
 
 def test_300_filas_paginan_y_repten_cabecera(report_mini, tmp_path):

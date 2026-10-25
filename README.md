@@ -73,7 +73,8 @@ todas formas».
 ## Notas
 
 - Los temporales de vista previa se crean en `%TEMP%\stocky_*` y se borran al
-  cerrar.
+  cerrar; al arrancar también se limpian los que quedaron de sesiones de más de
+  24 horas.
 - La impresión rasteriza a 300 dpi y ajusta cada página al área imprimible sin
   recortarla. Si una impresora falla, el PDF del área queda disponible en
   «Abrir PDF».

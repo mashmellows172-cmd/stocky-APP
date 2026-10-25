@@ -111,6 +111,12 @@ def test_dialogo_sin_dc_lanza_error_controlado(monkeypatch):
         ask_print_settings(4)
 
 
+def test_error_del_dialogo_se_explica_en_espanol():
+    assert "predeterminada" in printing._dialog_error(0x1008)
+    assert "controlador" in printing._dialog_error(0x1004)
+    assert "0x" not in printing._dialog_error(0x1234)
+
+
 def test_impresion_usa_rango_y_libera_dc(pdf_300, monkeypatch):
     llamadas: list[str] = []
     fake = FakeDc(llamadas)

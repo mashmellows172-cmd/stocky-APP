@@ -53,3 +53,19 @@ def test_descripcion_vacia_y_acentos_no_rompen(report_mini):
 def test_rubro_opcional_agrega_columna(report_mini):
     doc = build_document(report_mini, 9, Formato(show_rubro=True))
     assert [c.key for c in doc.columns][2] == "rubro"
+
+
+def test_precio_y_codigo_no_se_parten_a_16(report_mini):
+    report_mini.rows = [
+        StockRow(9, "X", "00001234", "00200026726766", "ITEM", 1, 1, 1, 1, 1699990, 0)
+    ]
+    doc = build_document(report_mini, 9, Formato(font_size=16))
+    celdas = doc.pages[0].rows[0].cells
+    precio, codigo = celdas[-1], celdas[1]
+    assert [line.text for line in precio.lines] == ["1.699.990"]
+    assert [line.text for line in codigo.lines] == ["00200026726766"]
+
+
+def test_el_encabezado_extra_no_se_duplica_en_el_titulo(report_mini):
+    doc = build_document(report_mini, 9, Formato(extra_header="TURNO NOCHE"))
+    assert "TURNO NOCHE" not in doc.title

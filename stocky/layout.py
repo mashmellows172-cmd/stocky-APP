@@ -184,6 +184,15 @@ def wrap_text(
     return [TextLine(line, float(min_size)) for line in _wrap_at(raw, width_mm, min_size, family, bold)]
 
 
+def _fit_line(text: str, width: float, size: float, family: str, bold: bool = False,
+              min_size: float = 7.0) -> TextLine:
+    """Una sola línea: achica la fuente en vez de partir números o códigos."""
+    candidate = float(size)
+    while candidate > min_size and _text_width(text, candidate, family, bold) > width:
+        candidate = max(min_size, round(candidate - 0.5, 2))
+    return TextLine(text, candidate)
+
+
 def _columns(fmt: Formato, content_width: float) -> list[Column]:
     keys = ["plu", "codigo"]
     if fmt.show_rubro:
@@ -223,7 +232,11 @@ def _cells_for(row, columns: list[Column], fmt: Formato) -> list[Cell]:
     cells = []
     for column in columns:
         width = max(1.0, column.width - 2 * CELL_PADDING)
-        lines = wrap_text(values[column.key], width, fmt.font_size, fmt.font_family)
+        if column.key in ("plu", "codigo", "disponible", "precio"):
+            # Un número o código partido en dos líneas se lee mal y confunde.
+            lines = [_fit_line(values[column.key], width, fmt.font_size, fmt.font_family)]
+        else:
+            lines = wrap_text(values[column.key], width, fmt.font_size, fmt.font_family)
         cells.append(Cell(lines=lines, align=column.align))
     return cells
 
@@ -289,8 +302,6 @@ def build_document(report: StockReport, area: int, fmt: Formato) -> Document | N
         if part
     )
     title = header_label(area)
-    if fmt.extra_header:
-        title = f"{title} · {fmt.extra_header}"
 
     return Document(
         area=area,

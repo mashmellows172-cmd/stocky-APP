@@ -10,7 +10,7 @@ import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from .areas import area_name, file_stem, header_label
 from .export import output_dir, write_area_xlsx
@@ -73,9 +73,11 @@ class App:
         self._after: str | None = None
         self._runner = JobRunner(root)
         self._tabs: dict[int, ttk.Frame] = {}
+        self._area_of_tab: dict[ttk.Frame, int] = {}
         self._canvases: dict[int, PreviewCanvas] = {}
         self._previews: dict[int, PreviewState] = {}
-        self._job_pdf: Path | None = None
+        self._printing = False
+        self._seq = 0
         self._rebuilding_tabs = False
         self._batch_active = False
         self._batch_canceled = False
@@ -287,16 +289,25 @@ class App:
         bottom.columnconfigure(0, weight=1)
         self.status_render = ttk.Label(bottom, text="Listo", style="Bottom.TLabel")
         self.status_render.grid(row=0, column=0, sticky="w")
-        ttk.Button(bottom, text="Abrir PDF", style="Ghost.TButton", command=self._open_pdf).grid(
-            row=0, column=1, padx=(8, 0))
-        ttk.Button(bottom, text="Guardar Excel", style="Ghost.TButton", command=self._save_excel).grid(
-            row=0, column=2, padx=(8, 0))
-        ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print).grid(
-            row=0, column=3, padx=(8, 0))
+        self.open_button = ttk.Button(bottom, text="Abrir PDF", style="Ghost.TButton", command=self._open_pdf)
+        self.open_button.grid(row=0, column=1, padx=(8, 0))
+        self.excel_button = ttk.Button(
+            bottom, text="Guardar Excel", style="Ghost.TButton", command=self._save_excel
+        )
+        self.excel_button.grid(row=0, column=2, padx=(8, 0))
+        self.print_button = ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print)
+        self.print_button.grid(row=0, column=3, padx=(8, 0))
         self.generate_button = ttk.Button(
             bottom, text="Generar todos", style="Accent.TButton", command=self._generate_all
         )
         self.generate_button.grid(row=0, column=4, padx=(8, 0))
+
+    def _set_actions_enabled(self, enabled: bool, include_generate: bool = True) -> None:
+        state = ["!disabled"] if enabled else ["disabled"]
+        for button in (self.open_button, self.excel_button, self.print_button):
+            button.state(state)
+        if include_generate:
+            self.generate_button.state(state)
 
     # -------------------------------------------------------------- utilidades
 
@@ -376,9 +387,12 @@ class App:
                 if area in wanted:
                     continue
                 self.notebook.forget(frame)
+                canvas = self._canvases.pop(area, None)
+                if canvas is not None:
+                    canvas.clear()  # suelta el PDF antes de borrarlo
+                self._area_of_tab.pop(frame, None)
                 frame.destroy()
                 del self._tabs[area]
-                self._canvases.pop(area, None)
                 state = self._previews.pop(area, None)
                 if state is not None:
                     try:
@@ -386,7 +400,7 @@ class App:
                     except OSError:
                         pass
 
-            for area in wanted:
+            for position, area in enumerate(wanted):
                 if area in self._tabs:
                     continue
                 frame = ttk.Frame(self.notebook)
@@ -399,8 +413,13 @@ class App:
                 bar.grid(row=0, column=1, sticky="ns")
                 self._wheel(canvas, canvas)
                 name = area_name(area) or "SIN NOMBRE"
-                self.notebook.add(frame, text=f"{area:02d} · {name[:12]}")
+                label = f"{area:02d} · {name[:12]}"
+                if position >= len(self.notebook.tabs()):
+                    self.notebook.add(frame, text=label)
+                else:
+                    self.notebook.insert(position, frame, text=label)
                 self._tabs[area] = frame
+                self._area_of_tab[frame] = area
                 self._canvases[area] = canvas
 
             if self.selection:
@@ -414,12 +433,12 @@ class App:
         if self._rebuilding_tabs or not self.selection:
             return
         try:
-            index = self.notebook.index(self.notebook.select())
-        except tk.TclError:
+            frame = self.root.nametowidget(self.notebook.select())
+        except (tk.TclError, KeyError):
             return
-        if index >= len(self.selection):
+        area = self._area_of_tab.get(frame)
+        if area is None:
             return
-        area = self.selection[index]
         if area != self.current_area:
             self.current_area = area
             self._refresh_preview()
@@ -427,7 +446,7 @@ class App:
     # ------------------------------------------------------------- vista previa
 
     def _schedule(self, *_args) -> None:
-        if self._batch_active:
+        if self._batch_active or self._printing:
             return
         if self._after is not None:
             try:
@@ -453,7 +472,7 @@ class App:
 
     def _refresh_preview(self) -> None:
         self._cancel_scheduled()
-        if self._batch_active:
+        if self._batch_active or self._printing:
             return
         self._sync_format()
         if not self.selection:
@@ -469,8 +488,8 @@ class App:
             return
 
         fmt = Formato.from_dict(self.fmt.to_dict())
-        path = self.temp_dir / f"area-{area:02d}.pdf"
-        self._job_pdf = path
+        self._seq += 1
+        path = self.temp_dir / f"area-{area:02d}-{self._seq}.pdf"
         self._set_status(f"Actualizando el área {area:02d}…")
 
         def work():
@@ -489,16 +508,31 @@ class App:
         area, document, pdf, pages, fmt_hash = result
         canvas = self._canvases.get(area)
         if document is None:
-            self._previews.pop(area, None)
+            previous = self._previews.pop(area, None)
             if canvas is not None:
                 canvas.clear()
+            if previous is not None:
+                try:
+                    previous.pdf.unlink(missing_ok=True)
+                except OSError:
+                    pass
             self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
             return
         if canvas is None:
+            try:
+                pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
             return
-        canvas.set_document(pdf, pages)
+        previous = self._previews.get(area)
+        canvas.set_document(pdf, pages)  # cierra el PDF anterior antes de abrir el nuevo
         state = PreviewState(pdf=pdf, pages=pages, fmt_hash=fmt_hash, canvas=canvas)
         self._previews[area] = state
+        if previous is not None and previous.pdf != pdf:
+            try:
+                previous.pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
         if area == self.current_area:
             self._show_preview_status(area, state)
 
@@ -565,6 +599,9 @@ class App:
             self._set_status("Todavía no hay PDF de esta área", error=True)
 
     def _save_excel(self) -> None:
+        if self._batch_active or self._printing:
+            self._set_status("Esperá a que termine el trabajo en curso", error=True)
+            return
         self._sync_format()
         if not self.selection:
             self._set_status("Marca al menos un área para guardar el Excel", error=True)
@@ -582,6 +619,12 @@ class App:
         self._set_status(f"Excel guardado en {path}")
 
     def _print(self) -> None:
+        if self._batch_active:
+            self._set_status("Esperá a que termine la generación o cancelala", error=True)
+            return
+        if self._printing:
+            self._set_status("Ya hay una impresión en curso", error=True)
+            return
         if not self.selection:
             self._set_status("Marca al menos un área para imprimir", error=True)
             return
@@ -609,11 +652,16 @@ class App:
             return
 
         self._set_status(f"Preparando el área {area:02d} para imprimir…")
+        self._printing = True
+        self._set_actions_enabled(False)
 
         def work():
             return area, print_pdf(state.pdf, settings=settings)
 
         def done(result) -> None:
+            self._printing = False
+            self._set_actions_enabled(True)
+            self._schedule()
             settings.release()
             if isinstance(result, Exception):
                 self._set_status(f"No se pudo imprimir: {result}", error=True)
@@ -624,11 +672,20 @@ class App:
                 + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
             )
 
-        self._runner.submit(work, done)
+        try:
+            self._runner.submit(work, done)
+        except RuntimeError as error:
+            self._printing = False
+            self._set_actions_enabled(True)
+            settings.release()
+            self._set_status(f"No se pudo imprimir: {error}", error=True)
 
     def _generate_all(self) -> None:
         if self._batch_active:
             self._batch_cancel()
+            return
+        if self._printing:
+            self._set_status("Esperá a que termine la impresión", error=True)
             return
         self._sync_format()
         if not self.selection:
@@ -645,6 +702,7 @@ class App:
         self._batch_folder = output_dir(self.report, self.source)
         self._batch_fmt = Formato.from_dict(self.fmt.to_dict())
         self.generate_button.configure(text="Cancelar")
+        self._set_actions_enabled(False, include_generate=False)
         self._batch_next()
 
     def _batch_next(self) -> None:
@@ -694,6 +752,8 @@ class App:
             return
         self._batch_active = False
         self.generate_button.configure(text="Generar todos")
+        self._set_actions_enabled(True)
+        self._schedule()
         total = len(self._batch_areas)
         if self._batch_canceled:
             self._set_status(f"Generación cancelada ({self._batch_made} de {total})", error=True)
@@ -724,6 +784,18 @@ class App:
             self._set_status(f"No se pudo guardar la configuración: {error}", error=True)
 
     def _on_close(self) -> None:
+        if self._printing:
+            try:
+                if not messagebox.askokcancel(
+                    "Stocky",
+                    "Todavía se está imprimiendo.\n\n"
+                    "Si cerrás ahora, la impresión puede quedar incompleta.\n"
+                    "¿Cerrar igual?",
+                    parent=self.root,
+                ):
+                    return
+            except tk.TclError:
+                pass
         self._cancel_scheduled()
         try:
             self._sync_format()
@@ -733,14 +805,16 @@ class App:
         self.cfg.last_areas = list(self.selection)
         self.cfg.last_folder = str(output_dir(self.report, self.source))
         self._save_config()
-        self._runner.shutdown()
+        self._runner.shutdown(timeout=30.0 if self._printing else 3.0)
         # PDFium mantiene abierto el PDF: hay que soltarlo antes de borrar.
         for canvas in self._canvases.values():
             try:
                 canvas.clear()
             except tk.TclError:
                 pass
-        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        # Si la impresión sigue en vuelo, no se borra el PDF que está leyendo.
+        if not self._runner._thread.is_alive():
+            shutil.rmtree(self.temp_dir, ignore_errors=True)
         try:
             self.root.destroy()
         except tk.TclError:

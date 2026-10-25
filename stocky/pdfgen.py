@@ -89,9 +89,21 @@ class _Writer:
         self._set_font("B", doc.body_size)
         self._set_text_color(TEXT_COLOR)
         x = doc.margin
+        margin = pdf.c_margin
         for column in doc.columns:
-            pdf.set_xy(x, y)
-            pdf.cell(column.width, doc.header_h, column.header, align="C")
+            size = float(doc.body_size)
+            while size > 6.0:
+                self._set_font("B", size)
+                if pdf.get_string_width(column.header) + 2 * margin <= column.width:
+                    break
+                size = round(size - 0.25, 2)
+            self._set_font("B", max(size, 6.0))
+            text_width = pdf.get_string_width(column.header)
+            pdf.text(
+                x + (column.width - text_width) / 2,
+                y + doc.header_h / 2 + 0.3 * pdf.font_size,
+                column.header,
+            )
             x += column.width
         return y + doc.header_h
 

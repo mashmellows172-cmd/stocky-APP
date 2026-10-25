@@ -189,12 +189,17 @@ class PreviewCanvas(tk.Canvas):
             return
         if index in self.loaded_pages or index >= len(self._document):
             return
-        page = self._document[index]
-        bitmap = page.render(scale=self._scale)
         try:
-            image = bitmap.to_pil().convert("RGB")
-        finally:
-            bitmap.close()
+            page = self._document[index]
+            bitmap = page.render(scale=self._scale)
+            try:
+                image = bitmap.to_pil().convert("RGB")
+            finally:
+                bitmap.close()
+        except Exception:
+            # Un fallo de PDFium no debe romper el callback de Tk; la página
+            # queda con el rectángulo blanco hasta el próximo refresco.
+            return
         photo = ImageTk.PhotoImage(image)
         item = self.create_image(
             self._page_x, self._page_y[index], anchor="nw", image=photo, tags=("page",)

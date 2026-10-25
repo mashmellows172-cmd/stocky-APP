@@ -277,9 +277,10 @@ La rama `stocky-rapida-liviana` reemplazó el camino Excel/COM por uno nativo.
 
 | Medición | Antes | Ahora |
 | --- | --- | --- |
-| Tests | 62 | **109** (12,6 s) |
+| Tests | 62 | **117** (13,2 s) |
 | `read_report` 30.424 filas (.xlsx) | 2,09 s (mediana) | **1,75 s** |
 | `read_report` 32.501 filas (.csv) | — | **0,31 s** |
+| `build_document` área 28 (3.685 filas) | — | **0,48 s** (10 pt) / 1,99 s (16 pt) |
 | `build_workbook` área 28, sin bordes | 1,17 s | **0,42 s** |
 | PDF área 28 (3.685 filas, 92 páginas) | 1,806 s | **1,038 s** |
 | PDF área 09 | 0,181 s | **0,104 s** |
@@ -289,8 +290,13 @@ La rama `stocky-rapida-liviana` reemplazó el camino Excel/COM por uno nativo.
 
 El CSV real (`stock 23-10.csv`, CP1252, pipes, 8.096.400 bytes) se lee completo
 con 32.501 filas, 66 áreas, 4.111 códigos alternativos y 0 líneas desconocidas.
-La salida PDF optimizada es **pixel-idéntica** a la anterior (comparación con
-pypdfium2 en las páginas 1, media y última de las áreas 09 y 28).
+La optimización de `pdfgen` mantuvo la salida pixel-idéntica (comparación con
+pypdfium2 en las páginas 1, media y última de las áreas 09 y 28); los arreglos
+posteriores de encabezados solo cambian la cabecera cuando el texto no entraba.
+
+**Objetivo pendiente:** el primer render del área 28 tarda ~1,6 s (0,48 s de
+layout + 1,15 s de PDF), todavía por encima de los 0,4 s del plan. Cambiar de
+pestaña ya no regenera: el PDF queda cacheado por área y formato.
 
 ### Impresión nativa
 
@@ -300,9 +306,36 @@ escala al área imprimible sin recortes. Se liberan `hDevMode`, `hDevNames` y el
 DC. El smoke test con el `.exe` abrió el CSV real, mostró la ventana y cerró
 limpio: el proceso hijo salió, no quedaron procesos ni temporales.
 
+### Revisión de código con contexto fresco
+
+La revisión del branch completo encontró un bug crítico y varios importantes;
+se corrigieron antes de integrar:
+
+- **Pestañas por identidad, no por índice**: al agregar o recrear un área, su
+  pestaña podía quedar en otro orden y «Imprimir», «Guardar Excel» o «Abrir PDF»
+  actuaban sobre el área equivocada. Ahora cada frame conoce su área y las nuevas
+  pestañas se insertan en su posición. Test: sacar y volver a poner un área y
+  recorrer todas las pestañas.
+- **Acciones durante el lote/impresión**: se deshabilitan los botones que envían
+  trabajos y se rechaza imprimir durante el lote (antes podía reemplazar el
+  callback del lote y dejarlo colgado). La vista previa se reprograma al terminar.
+- **Temporales de la vista previa**: cada generación escribe un archivo nuevo y
+  cierra el PDFium anterior antes de borrar el viejo; un error de render ya no
+  rompe el callback de Tk.
+- **Cierre durante la impresión**: pide confirmación y no borra el PDF mientras
+  el hilo de impresión sigue vivo.
+- **Layout a 14–16 pt**: precios y códigos ya no se parten en dos líneas (se
+  achica la fuente) y los encabezados se ajustan al ancho de su columna.
+- **Rendimiento del layout**: `font_files` se cachea; el área 28 pasó de 2,04 s
+  a 0,48 s a 10 pt.
+- **Diálogo de impresión**: los errores de `CommDlgExtendedError` se traducen
+  («No hay una impresora predeterminada configurada», etc.) y los handles
+  `hDevMode`/`hDevNames` se liberan también en el camino de error.
+
 ### Pendientes de verificación manual
 
 - Imprimir en una **impresora real** (el diálogo y el DC están verificados; falta
   el papel).
 - Comparar visualmente los PDF 9, 28 y 99 contra los que generaba la versión con
   Excel antes de retirar `stocky/pdf.py`.
+- Bajar el primer render del área 28 de ~1,6 s a 0,4 s (layout + PDF).
