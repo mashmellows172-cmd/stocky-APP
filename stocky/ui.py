@@ -2,22 +2,25 @@
 
 from __future__ import annotations
 
-import base64
+import json
 import os
 import shutil
 import tempfile
-import threading
 import tkinter as tk
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import font as tkfont
-from tkinter import simpledialog, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from .areas import area_name, file_stem, header_label
 from .export import output_dir, write_area_xlsx
+from .jobs import JobRunner
+from .layout import build_document
 from .models import StockReport
-from .pdf import PdfError, export_pdf, print_xlsx
+from .pdfgen import write_pdf
 from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
-from .preview import render_pages
+from .preview import PreviewCanvas
+from .printing import print_pdf
 from .theme import COLORS, apply as apply_theme
 from .ui_state import DEFAULT_AREAS, initial_selection, resolve_font, status_text
 
@@ -33,7 +36,15 @@ BORDERS = {
 MARGINS = {"0,8 cm": 0.8, "1,0 cm": 1.0, "1,5 cm": 1.5, "2,0 cm": 2.0}
 ORIENTATIONS = {"Vertical": "vertical", "Horizontal": "horizontal"}
 
-PREVIEW_SCALE = 1.4
+DEBOUNCE_MS = 150
+
+
+@dataclass(slots=True)
+class PreviewState:
+    pdf: Path
+    pages: int
+    fmt_hash: str
+    canvas: PreviewCanvas | None
 
 
 def _label(mapping: dict[str, object], value) -> str:
@@ -62,11 +73,19 @@ class App:
 
         self.temp_dir = Path(tempfile.mkdtemp(prefix="stocky_"))
         self._after: str | None = None
-        self._job = 0
-        self._photos: dict[int, list[tk.PhotoImage]] = {}
-        self._pdfs: dict[int, Path] = {}
-        self._canvases: dict[int, tk.Canvas] = {}
-        self._busy = False
+        self._runner = JobRunner(root)
+        self._tabs: dict[int, ttk.Frame] = {}
+        self._canvases: dict[int, PreviewCanvas] = {}
+        self._previews: dict[int, PreviewState] = {}
+        self._job_pdf: Path | None = None
+        self._rebuilding_tabs = False
+        self._batch_active = False
+        self._batch_canceled = False
+        self._batch_areas: list[int] = []
+        self._batch_index = 0
+        self._batch_made = 0
+        self._batch_errors: list[str] = []
+        self._batch_folder = output_dir(report, self.source)
 
         self._configure_window()
         self.fonts = sorted(set(tkfont.families(root)))
@@ -74,6 +93,10 @@ class App:
         self._build()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule()
+
+    @property
+    def _busy(self) -> bool:
+        return self._batch_active or self._runner.busy
 
     # ------------------------------------------------------------------ setup
 
@@ -268,10 +291,14 @@ class App:
         self.status_render.grid(row=0, column=0, sticky="w")
         ttk.Button(bottom, text="Abrir PDF", style="Ghost.TButton", command=self._open_pdf).grid(
             row=0, column=1, padx=(8, 0))
-        ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print).grid(
+        ttk.Button(bottom, text="Guardar Excel", style="Ghost.TButton", command=self._save_excel).grid(
             row=0, column=2, padx=(8, 0))
-        ttk.Button(bottom, text="Generar todos", style="Accent.TButton", command=self._generate_all).grid(
+        ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print).grid(
             row=0, column=3, padx=(8, 0))
+        self.generate_button = ttk.Button(
+            bottom, text="Generar todos", style="Accent.TButton", command=self._generate_all
+        )
+        self.generate_button.grid(row=0, column=4, padx=(8, 0))
 
     # -------------------------------------------------------------- utilidades
 
@@ -344,28 +371,49 @@ class App:
         self._schedule()
 
     def _rebuild_tabs(self) -> None:
-        for tab in self.notebook.tabs():
-            self.notebook.forget(tab)
-        self._canvases.clear()
-        for area in self.selection:
-            frame = ttk.Frame(self.notebook)
-            canvas = tk.Canvas(frame, bg=COLORS["preview_bg"], highlightthickness=0)
-            bar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
-            canvas.configure(yscrollcommand=bar.set)
-            canvas.grid(row=0, column=0, sticky="nsew")
-            bar.grid(row=0, column=1, sticky="ns")
-            frame.rowconfigure(0, weight=1)
-            frame.columnconfigure(0, weight=1)
-            self._wheel(canvas, canvas)
-            name = area_name(area) or "SIN NOMBRE"
-            self.notebook.add(frame, text=f"{area:02d} · {name[:12]}")
-            self._canvases[area] = canvas
-        if self.selection:
-            index = self.selection.index(self.current_area) if self.current_area in self.selection else 0
-            self.notebook.select(index)
+        self._rebuilding_tabs = True
+        try:
+            wanted = list(self.selection)
+            for area, frame in list(self._tabs.items()):
+                if area in wanted:
+                    continue
+                self.notebook.forget(frame)
+                frame.destroy()
+                del self._tabs[area]
+                self._canvases.pop(area, None)
+                state = self._previews.pop(area, None)
+                if state is not None:
+                    try:
+                        state.pdf.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+            for area in wanted:
+                if area in self._tabs:
+                    continue
+                frame = ttk.Frame(self.notebook)
+                frame.rowconfigure(0, weight=1)
+                frame.columnconfigure(0, weight=1)
+                canvas = PreviewCanvas(frame)
+                bar = ttk.Scrollbar(frame, orient="vertical", command=canvas.yview)
+                canvas.configure(yscrollcommand=bar.set)
+                canvas.grid(row=0, column=0, sticky="nsew")
+                bar.grid(row=0, column=1, sticky="ns")
+                self._wheel(canvas, canvas)
+                name = area_name(area) or "SIN NOMBRE"
+                self.notebook.add(frame, text=f"{area:02d} · {name[:12]}")
+                self._tabs[area] = frame
+                self._canvases[area] = canvas
+
+            if self.selection:
+                target = self.current_area if self.current_area in self.selection else self.selection[0]
+                self.current_area = target
+                self.notebook.select(self._tabs[target])
+        finally:
+            self._rebuilding_tabs = False
 
     def _on_tab_changed(self, _event=None) -> None:
-        if not self.selection:
+        if self._rebuilding_tabs or not self.selection:
             return
         try:
             index = self.notebook.index(self.notebook.select())
@@ -376,20 +424,39 @@ class App:
         area = self.selection[index]
         if area != self.current_area:
             self.current_area = area
-            self._schedule()
+            self._refresh_preview()
 
     # ------------------------------------------------------------- vista previa
 
     def _schedule(self, *_args) -> None:
+        if self._batch_active:
+            return
         if self._after is not None:
             try:
                 self.root.after_cancel(self._after)
             except tk.TclError:
                 pass
-        self._after = self.root.after(400, self._refresh_preview)
+        self._after = self.root.after(DEBOUNCE_MS, self._refresh_preview)
+
+    def _cancel_scheduled(self) -> None:
+        if self._after is None:
+            return
+        try:
+            self.root.after_cancel(self._after)
+        except tk.TclError:
+            pass
+        self._after = None
+
+    def _fmt_hash(self) -> str:
+        return json.dumps(self.fmt.to_dict(), sort_keys=True)
+
+    def _current_preview(self) -> PreviewState | None:
+        return self._previews.get(self.current_area)
 
     def _refresh_preview(self) -> None:
-        self._after = None
+        self._cancel_scheduled()
+        if self._batch_active:
+            return
         self._sync_format()
         if not self.selection:
             self._set_status("Marca al menos un área para ver la vista previa")
@@ -397,75 +464,51 @@ class App:
         if self.current_area not in self.selection:
             self.current_area = self.selection[0]
         area = self.current_area
-        self._job += 1
-        job = self._job
+        fmt_hash = self._fmt_hash()
+        state = self._previews.get(area)
+        if state is not None and state.fmt_hash == fmt_hash:
+            self._show_preview_status(area, state)
+            return
+
         fmt = Formato.from_dict(self.fmt.to_dict())
-        canvas = self._canvases.get(area)
-        available = canvas.winfo_width() if canvas is not None else 0
-        scale = (available - 28) / 612 if available > 240 else PREVIEW_SCALE
-        scale = max(0.9, min(1.6, scale))
+        path = self.temp_dir / f"area-{area:02d}.pdf"
+        self._job_pdf = path
         self._set_status(f"Actualizando el área {area:02d}…")
-        threading.Thread(target=self._render_worker, args=(area, fmt, job, scale), daemon=True).start()
 
-    def _render_worker(self, area: int, fmt: Formato, job: int, scale: float) -> None:
-        try:
-            folder = self.temp_dir / f"{job:04d}"
-            xlsx = write_area_xlsx(self.report, area, fmt, folder)
-            if xlsx is None:
-                self._post(job, lambda: self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True))
-                return
-            pdf = export_pdf(xlsx, xlsx.with_suffix(".pdf"))
-            pages = render_pages(pdf, scale=scale)
-            images = [base64.b64encode(page).decode("ascii") for page in pages]
-            self._post(job, lambda: self._paint(area, pdf, images, job))
-        except PdfError as error:
-            message = f"No se pudo generar el PDF: {error}"
-            self._post(job, lambda: self._set_status(message, error=True))
-        except Exception as error:  # pragma: no cover - defensa
-            message = f"No se pudo generar la vista previa: {error}"
-            self._post(job, lambda: self._set_status(message, error=True))
+        def work():
+            document = build_document(self.report, area, fmt)
+            if document is None:
+                return area, None, path, 0, fmt_hash
+            pdf = write_pdf(document, path)
+            return area, document, Path(pdf), len(document.pages), fmt_hash
 
-    def _post(self, job: int, action) -> None:
-        def run() -> None:
-            if job != self._job:
-                return
-            action()
+        self._runner.submit(work, self._on_preview)
 
-        try:
-            self.root.after(0, run)
-        except tk.TclError:
-            pass
-
-    def _paint(self, area: int, pdf: Path, images: list[str], job: int) -> None:
+    def _on_preview(self, result) -> None:
+        if isinstance(result, Exception):
+            self._set_status(f"No se pudo generar la vista previa: {result}", error=True)
+            return
+        area, document, pdf, pages, fmt_hash = result
         canvas = self._canvases.get(area)
+        if document is None:
+            self._previews.pop(area, None)
+            if canvas is not None:
+                canvas.clear()
+            self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
+            return
         if canvas is None:
             return
-        canvas.delete("all")
-        photos: list[tk.PhotoImage] = []
-        y = 16
-        width = 0
-        for data in images:
-            photo = tk.PhotoImage(data=data)
-            x = max(12, (canvas.winfo_width() - photo.width()) // 2)
-            canvas.create_image(x, y, image=photo, anchor="nw")
-            photos.append(photo)
-            width = max(width, photo.width())
-            y += photo.height() + 18
-        canvas.configure(scrollregion=(0, 0, max(width + 24, canvas.winfo_width()), max(y, 1)))
-        canvas.yview_moveto(0)
-        canvas.xview_moveto(0)
-        self._photos[area] = photos
-        self._pdfs[area] = pdf
-        self._cleanup_temp(pdf.parent)
-        pages = len(images)
-        self._set_status(f"Área {area:02d} · {pages} página{'s' if pages != 1 else ''} · {header_label(area)}")
+        canvas.set_document(pdf, pages)
+        state = PreviewState(pdf=pdf, pages=pages, fmt_hash=fmt_hash, canvas=canvas)
+        self._previews[area] = state
+        if area == self.current_area:
+            self._show_preview_status(area, state)
 
-    def _cleanup_temp(self, keep: Path) -> None:
-        keep_dirs = {Path(item).parent for item in self._pdfs.values()}
-        keep_dirs.add(Path(keep))
-        for folder in self.temp_dir.iterdir():
-            if folder.is_dir() and folder not in keep_dirs:
-                shutil.rmtree(folder, ignore_errors=True)
+    def _show_preview_status(self, area: int, state: PreviewState) -> None:
+        pages = state.pages
+        self._set_status(
+            f"Área {area:02d} · {pages} página{'s' if pages != 1 else ''} · {header_label(area)}"
+        )
 
     # ------------------------------------------------------------------ preset
 
@@ -514,78 +557,152 @@ class App:
             self._set_status(f"No se pudo abrir la carpeta: {error}", error=True)
 
     def _open_pdf(self) -> None:
-        pdf = self._pdfs.get(self.current_area)
-        if pdf and pdf.exists():
-            os.startfile(str(pdf))
+        state = self._current_preview()
+        if state is not None and state.pdf.exists():
+            try:
+                os.startfile(str(state.pdf))
+            except OSError as error:
+                self._set_status(f"No se pudo abrir el PDF: {error}", error=True)
         else:
             self._set_status("Todavía no hay PDF de esta área", error=True)
+
+    def _save_excel(self) -> None:
+        self._sync_format()
+        if not self.selection:
+            self._set_status("Marca al menos un área para guardar el Excel", error=True)
+            return
+        area = self.current_area
+        folder = output_dir(self.report, self.source)
+        try:
+            path = write_area_xlsx(self.report, area, self.fmt, folder)
+        except Exception as error:
+            self._set_status(f"No se pudo guardar el Excel: {error}", error=True)
+            return
+        if path is None:
+            self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
+            return
+        self._set_status(f"Excel guardado en {path}")
 
     def _print(self) -> None:
         if not self.selection:
             self._set_status("Marca al menos un área para imprimir", error=True)
             return
         area = self.current_area
+        state = self._previews.get(area)
+        if state is None:
+            self._set_status("Todavía no hay PDF de esta área", error=True)
+            return
         self._sync_format()
-        fmt = Formato.from_dict(self.fmt.to_dict())
-        self._set_status(f"Preparando el área {area:02d} para imprimir…")
-        threading.Thread(target=self._print_worker, args=(area, fmt), daemon=True).start()
+        if state.fmt_hash != self._fmt_hash():
+            self._set_status("El formato cambió; actualizando la vista previa…")
+            self._refresh_preview()
+            return
+        if not messagebox.askyesno(
+            "Imprimir", f"¿Imprimir {header_label(area)}? ({state.pages} página/s)"
+        ):
+            return
 
-    def _print_worker(self, area: int, fmt: Formato) -> None:
-        folder = Path(tempfile.mkdtemp(prefix="stocky_print_"))
-        try:
-            xlsx = write_area_xlsx(self.report, area, fmt, folder)
-            if xlsx is None:
-                message = f"El área {area:02d} no tiene ítems con stock"
-                self.root.after(0, lambda: self._set_status(message, error=True))
+        self._set_status(f"Preparando el área {area:02d} para imprimir…")
+
+        def work():
+            return area, print_pdf(state.pdf)
+
+        def done(result) -> None:
+            if isinstance(result, Exception):
+                self._set_status(f"No se pudo imprimir: {result}", error=True)
                 return
-            print_xlsx(xlsx)
-            self.root.after(0, lambda: self._set_status(f"Área {area:02d} enviada a la impresora"))
-        except PdfError as error:
-            message = str(error)
-            self.root.after(0, lambda: self._set_status(message, error=True))
-        except Exception as error:  # pragma: no cover - defensa
-            message = f"No se pudo imprimir: {error}"
-            self.root.after(0, lambda: self._set_status(message, error=True))
-        finally:
-            shutil.rmtree(folder, ignore_errors=True)
+            printed_area, printed = result
+            self._set_status(
+                f"Área {printed_area:02d} enviada a la impresora"
+                + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
+            )
+
+        self._runner.submit(work, done)
 
     def _generate_all(self) -> None:
+        if self._batch_active:
+            self._batch_cancel()
+            return
         self._sync_format()
         if not self.selection:
             self._set_status("Marca al menos un área", error=True)
             return
-        if self._busy:
+
+        self._cancel_scheduled()
+        self._batch_active = True
+        self._batch_canceled = False
+        self._batch_areas = list(self.selection)
+        self._batch_index = 0
+        self._batch_made = 0
+        self._batch_errors = []
+        self._batch_folder = output_dir(self.report, self.source)
+        self._batch_fmt = Formato.from_dict(self.fmt.to_dict())
+        self.generate_button.configure(text="Cancelar")
+        self._batch_next()
+
+    def _batch_next(self) -> None:
+        if not self._batch_active:
             return
-        self._busy = True
-        fmt = Formato.from_dict(self.fmt.to_dict())
-        areas = list(self.selection)
-        folder = output_dir(self.report, self.source)
-        self._set_status(f"Generando {len(areas)} área(s) en {folder.name}…")
-        threading.Thread(target=self._generate_worker, args=(areas, fmt, folder), daemon=True).start()
+        if self._batch_canceled or self._batch_index >= len(self._batch_areas):
+            self._batch_finish()
+            return
+        area = self._batch_areas[self._batch_index]
+        total = len(self._batch_areas)
+        self._set_status(f"Generando área {self._batch_index + 1} de {total}…")
+        folder = self._batch_folder
+        fmt = self._batch_fmt
 
-    def _generate_worker(self, areas: list[int], fmt: Formato, folder: Path) -> None:
-        made = 0
-        errors: list[str] = []
-        for area in areas:
-            try:
-                xlsx = write_area_xlsx(self.report, area, fmt, folder)
-                if xlsx is None:
-                    continue
-                export_pdf(xlsx, xlsx.with_suffix(".pdf"))
-                made += 1
-            except Exception as error:
-                errors.append(f"{file_stem(area)}: {error}")
-        self.root.after(0, lambda: self._after_generate(folder, made, errors))
+        def work():
+            document = build_document(self.report, area, fmt)
+            if document is None:
+                return None
+            folder.mkdir(parents=True, exist_ok=True)
+            return write_pdf(document, folder / f"{file_stem(area)}.pdf")
 
-    def _after_generate(self, folder: Path, made: int, errors: list[str]) -> None:
-        self._busy = False
-        if errors:
-            self._set_status(f"Guardé {made} área(s) en {folder}. Avisos: " + " | ".join(errors), error=True)
-        elif made:
-            self._set_status(f"Guardé {made} área(s) en {folder}")
+        self._runner.submit(work, self._batch_step)
+
+    def _batch_step(self, result) -> None:
+        if not self._batch_active:
+            return
+        area = self._batch_areas[self._batch_index]
+        if isinstance(result, Exception):
+            self._batch_errors.append(f"{file_stem(area)}: {result}")
+        elif result is not None:
+            self._batch_made += 1
+        self._batch_index += 1
+        if self._batch_canceled:
+            self._batch_finish()
+        else:
+            self._batch_next()
+
+    def _batch_cancel(self) -> None:
+        if not self._batch_active:
+            return
+        self._batch_canceled = True
+        self._runner.cancel_pending()
+        self._batch_finish()
+
+    def _batch_finish(self) -> None:
+        if not self._batch_active:
+            return
+        self._batch_active = False
+        self.generate_button.configure(text="Generar todos")
+        total = len(self._batch_areas)
+        if self._batch_canceled:
+            self._set_status(f"Generación cancelada ({self._batch_made} de {total})", error=True)
+            return
+        folder = self._batch_folder
+        if self._batch_errors:
+            self._set_status(
+                f"Listo: {self._batch_made} de {total} área(s) en {folder.name}. Avisos: "
+                + " | ".join(self._batch_errors),
+                error=True,
+            )
+        elif self._batch_made:
+            self._set_status(f"Listo: {self._batch_made} de {total} área(s) en {folder.name}")
         else:
             self._set_status("Ningún área seleccionada tiene ítems con stock", error=True)
-        if made:
+        if self._batch_made:
             try:
                 os.startfile(str(folder))
             except OSError:
@@ -600,12 +717,21 @@ class App:
             self._set_status(f"No se pudo guardar la configuración: {error}", error=True)
 
     def _on_close(self) -> None:
-        self._sync_format()
+        self._cancel_scheduled()
+        try:
+            self._sync_format()
+        except tk.TclError:
+            pass
         self.cfg.last_format = Formato.from_dict(self.fmt.to_dict())
         self.cfg.last_areas = list(self.selection)
         self.cfg.last_folder = str(output_dir(self.report, self.source))
         self._save_config()
-        self.root.destroy()
+        self._runner.shutdown()
+        shutil.rmtree(self.temp_dir, ignore_errors=True)
+        try:
+            self.root.destroy()
+        except tk.TclError:
+            pass
 
 
 def _enable_dpi_awareness() -> None:

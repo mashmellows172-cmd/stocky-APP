@@ -8,6 +8,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 from stocky.models import StockReport, StockRow  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def config_aislada(tmp_path, monkeypatch):
+    """Evita que los tests lean o escriban la configuración real del usuario."""
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+
+
 @pytest.fixture(scope="session")
 def root():
     import tkinter as tk
@@ -18,6 +24,21 @@ def root():
         yield window
     finally:
         window.destroy()
+
+
+@pytest.fixture
+def app_root(root):
+    import tkinter as tk
+
+    window = tk.Toplevel(root)
+    window.withdraw()
+    try:
+        yield window
+    finally:
+        try:
+            window.destroy()
+        except tk.TclError:
+            pass
 
 
 def _pdf_fixture(report: StockReport, path: Path) -> Path:
