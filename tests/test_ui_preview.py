@@ -258,9 +258,82 @@ def test_lote_real_escribe_pdfs_y_conserva_el_mensaje(report_mini, tmp_path, mon
         assert _pump(app.root, lambda: not app._batch_active, timeout=10)
         pdfs = list(app._batch_folder.glob("*.pdf"))
         assert len(pdfs) == 1 and pdfs[0].stat().st_size > 0
-        # El refresco que quedó pendiente no debe tapar el «Listo».
+        # Sin cambios pendientes, el refresco no debe pisar el «Listo».
         _pump(app.root, lambda: False, timeout=0.5)
         assert app.status_render.cget("text").startswith("Listo")
+    finally:
+        app._on_close()
+
+
+def test_lote_con_preview_en_vuelo_regenera_la_vista(report_mini, tmp_path, monkeypatch, app_root):
+    import threading
+
+    soltar = threading.Event()
+    llamadas: list[int] = []
+    real = ui.write_pdf
+
+    def lento(document, path):
+        llamadas.append(document.area)
+        if len(llamadas) == 1:
+            soltar.wait(5)
+        return real(document, path)
+
+    monkeypatch.setattr(ui, "write_pdf", lento)
+    monkeypatch.setattr(ui.os, "startfile", lambda _path: None)
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        assert _pump(app.root, lambda: len(llamadas) == 1)  # preview inicial en vuelo
+        app._generate_all()
+        soltar.set()
+        assert _pump(app.root, lambda: not app._batch_active, timeout=10)
+        # El lote suplantó el preview: al terminar hay que regenerarlo.
+        assert _pump(
+            app.root,
+            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(),
+            timeout=10,
+        )
+        _pump(app.root, lambda: False, timeout=0.5)
+        assert app.status_render.cget("text").startswith("Listo")
+    finally:
+        soltar.set()
+        app._on_close()
+
+
+def test_cambio_de_formato_durante_el_lote_se_aplica_al_terminar(
+    report_mini, tmp_path, monkeypatch, app_root
+):
+    monkeypatch.setattr(ui.os, "startfile", lambda _path: None)
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        assert _pump(app.root, lambda: 9 in app._previews)
+        app._generate_all()
+        app.v_size.set(11)  # trace -> _schedule bloqueado, queda pendiente
+        assert _pump(app.root, lambda: not app._batch_active, timeout=10)
+        assert _pump(app.root, lambda: app.fmt.font_size == 11, timeout=10)
+        assert _pump(
+            app.root,
+            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(),
+            timeout=10,
+        )
+        _pump(app.root, lambda: False, timeout=0.5)
+        assert app.status_render.cget("text").startswith("Listo")
+    finally:
+        app._on_close()
+
+
+def test_cancelar_el_lote_no_abre_la_carpeta(report_mini, tmp_path, monkeypatch, app_root):
+    abiertas: list[str] = []
+    monkeypatch.setattr(ui.os, "startfile", lambda path: abiertas.append(path))
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._batch_active = True
+        app._batch_canceled = True
+        app._batch_made = 1
+        app._batch_areas = [9]
+        app._batch_folder = tmp_path
+        app._batch_finish()
+        assert abiertas == []
+        assert "cancelada" in app.status_render.cget("text").lower()
     finally:
         app._on_close()
 
@@ -282,6 +355,21 @@ def test_limpiar_generaciones_viejas_de_la_vista_previa(report_mini, tmp_path, a
         app._on_close()
 
 
+def test_no_borra_el_pdf_de_un_trabajo_en_vuelo(report_mini, tmp_path, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._job_seq = {9: 42}
+        en_vuelo = app.temp_dir / "area-09-42.pdf"
+        en_vuelo.write_bytes(b"%PDF")
+        viejo = app.temp_dir / "area-09-41.pdf"
+        viejo.write_bytes(b"%PDF")
+        app._drop_old_pdfs(9)
+        assert en_vuelo.exists()
+        assert not viejo.exists()
+    finally:
+        app._on_close()
+
+
 def test_durante_la_impresion_no_se_tocan_las_areas(report_mini, tmp_path, app_root):
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     try:
@@ -289,6 +377,8 @@ def test_durante_la_impresion_no_se_tocan_las_areas(report_mini, tmp_path, app_r
         assert _pump(app.root, lambda: 9 in app._previews)
         pdf = app._previews[9].pdf
         app._printing = True
+        app._set_actions_enabled(False)
+        assert all("disabled" in widget.state() for widget in app._area_widgets)
         app.area_vars[9].set(False)
         app._on_area_toggle()
         assert app.selection == [9]
@@ -296,6 +386,21 @@ def test_durante_la_impresion_no_se_tocan_las_areas(report_mini, tmp_path, app_r
         assert pdf.exists()
     finally:
         app._printing = False
+        app._on_close()
+
+
+def test_mensaje_nuevo_gana_al_estado_guardado(report_mini, tmp_path, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app._refresh_preview()
+        assert _pump(app.root, lambda: 9 in app._previews)
+        app._held_status = ("Listo: lote", False)
+        app._preview_seq = app._status_seq
+        app._set_status("Excel guardado")
+        app._show_preview_status(9, app._previews[9])
+        assert app.status_render.cget("text") == "Excel guardado"
+        assert app._held_status is None
+    finally:
         app._on_close()
 
 
@@ -314,3 +419,26 @@ def test_cerrar_imprimiendo_pide_confirmacion(report_mini, tmp_path, monkeypatch
     finally:
         app._printing = False
         app._on_close()
+
+
+def test_cerrar_no_borra_el_temporal_si_el_hilo_sigue_vivo(
+    report_mini, tmp_path, monkeypatch, app_root
+):
+    import shutil
+
+    monkeypatch.setattr(ui.messagebox, "askokcancel", lambda *args, **kwargs: True)
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    tmp = app.temp_dir
+    app._runner.shutdown()
+
+    class Vivo:
+        is_alive = True
+
+        def shutdown(self, timeout: float = 0.0) -> None:
+            pass
+
+    app._runner = Vivo()
+    app._printing = True
+    app._on_close()
+    assert tmp.exists()
+    shutil.rmtree(tmp, ignore_errors=True)

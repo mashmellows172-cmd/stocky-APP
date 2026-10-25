@@ -79,7 +79,10 @@ class App:
         self._printing = False
         self._preview_pending = False
         self._held_status: tuple[str, bool] | None = None
+        self._preview_seq = 0
+        self._status_seq = 0
         self._last_status: tuple[str, bool] = ("Listo", False)
+        self._job_seq: dict[int, int] = {}
         self._area_widgets: list[tk.Widget] = []
         self._seq = 0
         self._rebuilding_tabs = False
@@ -329,6 +332,7 @@ class App:
         hover.bind("<Leave>", lambda _event: canvas.unbind_all("<MouseWheel>"))
 
     def _set_status(self, text: str, error: bool = False) -> None:
+        self._status_seq += 1
         self._last_status = (text, error)
         self.status_render.configure(text=text, foreground=COLORS["danger"] if error else COLORS["muted"])
 
@@ -488,9 +492,10 @@ class App:
         self._after = None
 
     def _schedule_after_job(self) -> None:
-        """Reprograma el refresco que quedó pendiente y conserva el mensaje final."""
-        if not self._preview_pending:
+        """Reprograma el refresco pendiente sin tapar el mensaje final del trabajo."""
+        if not self._preview_pending and self._after is None:
             return
+        self._preview_pending = True
         self._held_status = self._last_status
         self._schedule()
 
@@ -508,6 +513,7 @@ class App:
         self._preview_pending = False
         self._sync_format()
         if not self.selection:
+            self._held_status = None
             self._set_status("Marca al menos un área para ver la vista previa")
             return
         if self.current_area not in self.selection:
@@ -521,27 +527,41 @@ class App:
 
         fmt = Formato.from_dict(self.fmt.to_dict())
         self._seq += 1
-        path = self.temp_dir / f"area-{area:02d}-{self._seq}.pdf"
+        seq = self._seq
+        # Solo el último trabajo enviado puede entregar su resultado.
+        self._job_seq = {area: seq}
+        path = self.temp_dir / f"area-{area:02d}-{seq}.pdf"
         self._set_status(f"Actualizando el área {area:02d}…")
+        self._preview_seq = self._status_seq
 
         def work():
             document = build_document(self.report, area, fmt)
             if document is None:
-                return area, None, path, 0, fmt_hash
+                return area, None, path, 0, fmt_hash, seq
             try:
                 pdf = write_pdf(document, path)
             except Exception:
                 # No dejar un PDF a medias si la escritura falló.
-                path.unlink(missing_ok=True)
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
                 raise
-            return area, document, Path(pdf), len(document.pages), fmt_hash
+            return area, document, Path(pdf), len(document.pages), fmt_hash, seq
 
         self._runner.submit(work, self._on_preview)
 
     def _drop_old_pdfs(self, area: int, keep: Path | None = None) -> None:
         """Borra generaciones viejas del área; los trabajos cancelados dejan archivos."""
+        protected = set()
+        if keep is not None:
+            protected.add(keep)
+        pending = self._job_seq.get(area)
+        if pending is not None:
+            # Un trabajo en vuelo todavía puede entregar este archivo.
+            protected.add(self.temp_dir / f"area-{area:02d}-{pending}.pdf")
         for path in self.temp_dir.glob(f"area-{area:02d}-*.pdf"):
-            if keep is not None and path == keep:
+            if path in protected:
                 continue
             try:
                 path.unlink(missing_ok=True)
@@ -550,12 +570,16 @@ class App:
 
     def _on_preview(self, result) -> None:
         if isinstance(result, Exception):
+            self._job_seq.clear()
             self._held_status = None
             self._set_status(f"No se pudo generar la vista previa: {result}", error=True)
             return
-        area, document, pdf, pages, fmt_hash = result
+        area, document, pdf, pages, fmt_hash, seq = result
         canvas = self._canvases.get(area)
         if document is None:
+            self._held_status = None
+            if self._job_seq.get(area) == seq:
+                self._job_seq.pop(area, None)
             self._previews.pop(area, None)
             if canvas is not None:
                 canvas.clear()
@@ -563,8 +587,13 @@ class App:
             self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
             return
         if canvas is None:
+            self._held_status = None
+            if self._job_seq.get(area) == seq:
+                self._job_seq.pop(area, None)
             self._drop_old_pdfs(area)
             return
+        if self._job_seq.get(area) == seq:
+            self._job_seq.pop(area, None)
         canvas.set_document(pdf, pages)  # cierra el PDF anterior antes de abrir el nuevo
         state = PreviewState(pdf=pdf, pages=pages, fmt_hash=fmt_hash, canvas=canvas)
         self._previews[area] = state
@@ -574,10 +603,12 @@ class App:
 
     def _show_preview_status(self, area: int, state: PreviewState) -> None:
         if self._held_status is not None:
-            # Un refresco pendiente no debe tapar el mensaje del lote o la impresión.
             text, error = self._held_status
             self._held_status = None
-            self._set_status(text, error=error)
+            # Solo se restaura si nadie escribió un mensaje más nuevo mientras
+            # tanto; el «Actualizando…» del propio refresco sí se puede pisar.
+            if self._status_seq == self._preview_seq:
+                self._set_status(text, error=error)
             return
         pages = state.pages
         self._set_status(
@@ -688,13 +719,16 @@ class App:
             settings = ask_print_settings(state.pages, owner)
         except PrintError as error:
             self._set_status(f"No se pudo imprimir: {error}", error=True)
+            self._schedule_after_job()
             return
         if settings is None:
             self._set_status("Impresión cancelada")
+            self._schedule_after_job()
             return
 
         self._set_status(f"Preparando el área {area:02d} para imprimir…")
         self._printing = True
+        self._job_seq.clear()  # la impresión suplanta cualquier preview en vuelo
         self._set_actions_enabled(False)
 
         def work():
@@ -712,9 +746,8 @@ class App:
                     f"Área {printed_area:02d} enviada a la impresora"
                     + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
                 )
-            if self._preview_pending:
-                # Recién ahora el hilo de impresión dejó de bloquear el refresco.
-                self._schedule_after_job()
+            # También cubre un debounce que ya estaba armado antes de imprimir.
+            self._schedule_after_job()
 
         try:
             self._runner.submit(work, done)
@@ -723,6 +756,7 @@ class App:
             self._set_actions_enabled(True)
             settings.release()
             self._set_status(f"No se pudo imprimir: {error}", error=True)
+            self._schedule_after_job()
 
     def _generate_all(self) -> None:
         if self._batch_active:
@@ -738,6 +772,7 @@ class App:
 
         self._preview_pending = self._preview_pending or self._after is not None
         self._cancel_scheduled()
+        self._job_seq.clear()  # el lote suplanta cualquier preview en vuelo
         self._batch_active = True
         self._batch_canceled = False
         self._batch_areas = list(self.selection)
@@ -812,14 +847,17 @@ class App:
             self._set_status(f"Listo: {self._batch_made} de {total} área(s) en {folder.name}")
         else:
             self._set_status("Ningún área seleccionada tiene ítems con stock", error=True)
-        if self._batch_made:
+        if self._batch_made and not self._batch_canceled:
             try:
                 os.startfile(str(folder))
             except OSError:
                 pass
-        if self._preview_pending:
-            # Solo si el usuario cambió algo mientras se generaba el lote.
-            self._schedule_after_job()
+        # Un preview en vuelo quedó suplantado por el lote: hay que regenerarlo,
+        # y también si el usuario cambió el formato mientras se generaba.
+        state = self._previews.get(self.current_area)
+        if state is None or state.fmt_hash != self._fmt_hash():
+            self._preview_pending = True
+        self._schedule_after_job()
 
     # ------------------------------------------------------------------- cierre
 

@@ -86,4 +86,7 @@ def test_codigo_alternativo_no_se_parte_a_16(report_mini):
         if cell.lines[0].text == "07501068898989"
     ]
     assert len(alt) == 1
-    assert [line.text for line in alt[0].lines] == ["07501068898989"]
+    assert len(alt[0].lines) == 1
+    assert alt[0].lines[0].text == "07501068898989"
+    # El tamaño alternativo base a 16 pt es 14; para entrar en la columna se achica.
+    assert alt[0].lines[0].size < 14

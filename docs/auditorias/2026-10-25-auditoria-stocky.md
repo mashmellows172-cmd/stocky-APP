@@ -277,7 +277,7 @@ La rama `stocky-rapida-liviana` reemplazó el camino Excel/COM por uno nativo.
 
 | Medición | Antes | Ahora |
 | --- | --- | --- |
-| Tests | 62 | **122** (15,6 s) |
+| Tests | 62 | **128** (19,6 s) |
 | `read_report` 30.424 filas (.xlsx) | 2,09 s (mediana) | **1,75 s** |
 | `read_report` 32.501 filas (.csv) | — | **0,31 s** |
 | `build_document` área 28 (3.685 filas) | — | **0,48 s** (10 pt) / 1,99 s (16 pt) |
@@ -346,6 +346,20 @@ Una segunda revisión, acotada a esos arreglos, encontró cuatro importantes:
   `JobRunner.is_alive` reemplaza el acceso al hilo privado al decidir si se
   puede borrar el temporal. Tests nuevos cubren lote real, cierre imprimiendo,
   limpieza de generaciones y bloqueo de áreas.
+
+La revisión de seguimiento encontró dos regresiones reales del primer arreglo,
+ya corregidas:
+
+- **Preview suplantado por el lote**: si había un render en vuelo al iniciar
+  «Generar todos», su callback se descartaba y la vista quedaba vieja o vacía.
+  Ahora, al terminar, se regenera si no hay preview para el área activa o si su
+  formato no coincide.
+- **Mensaje de impresión**: un debounce armado antes de imprimir podía pisar
+  «enviada a la impresora» o «Impresión cancelada»; ahora se reprograma y se
+  conserva el mensaje, salvo que otro mensaje más nuevo lo reemplace.
+- Además: cancelar el lote ya no abre el Explorador, los PDFs de un trabajo en
+  vuelo no se borran antes de que su callback los abra, y un error de borrado
+  no tapa el error original de `write_pdf`.
 
 ### Pendientes de verificación manual
 
