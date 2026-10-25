@@ -1,0 +1,309 @@
+"""Motor de layout: convierte un reporte en un documento paginado en milímetros.
+
+El modelo no depende de la librería que lo dibuja: ``pdfgen`` lo escribe en PDF y
+la vista previa renderiza ese mismo PDF, así que lo que se ve es lo que se imprime.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from PIL import ImageFont
+
+from .areas import header_label
+from .export import rows_for
+from .fonts import font_files
+from .models import StockReport
+from .presets import Formato
+
+# Carta en milímetros.
+PORTRAIT = (215.9, 279.4)
+LANDSCAPE = (279.4, 215.9)
+
+TITLE_H = 12.0
+META_H = 5.0
+HEADER_H = 7.5
+FOOTER_H = 6.0
+CELL_PADDING = 1.2
+LINE_FACTOR = 1.15
+DENSITY_FACTORS = {"compacta": 1.2, "normal": 1.5, "amplia": 1.8}
+BASE_WEIGHTS = {"plu": 11.0, "codigo": 17.0, "rubro": 24.0, "descripcion": 44.0,
+                "disponible": 11.0, "precio": 13.0}
+WIDE_DESC_WEIGHT = 56.0
+HEADERS = {"plu": "PLU", "codigo": "CÓDIGO", "rubro": "RUBRO",
+           "descripcion": "DESCRIPCIÓN", "disponible": "DISPONIBLE", "precio": "PRECIO"}
+ALIGNS = {"plu": "center", "codigo": "center", "rubro": "left",
+          "descripcion": "left", "disponible": "right", "precio": "right"}
+
+
+@dataclass(slots=True)
+class TextLine:
+    text: str
+    size: float
+
+
+@dataclass(slots=True)
+class Cell:
+    lines: list[TextLine]
+    align: str = "left"
+
+
+@dataclass(slots=True)
+class Row:
+    cells: list[Cell]
+    height: float
+    zebra: bool = False
+
+
+@dataclass(slots=True)
+class Page:
+    rows: list[Row] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class Column:
+    key: str
+    header: str
+    width: float
+    align: str = "left"
+
+
+@dataclass(slots=True)
+class Document:
+    area: int
+    fmt: Formato
+    columns: list[Column]
+    pages: list[Page]
+    title: str
+    meta: str
+    footer_left: str
+    page_width: float
+    page_height: float
+    margin: float
+    title_h: float = TITLE_H
+    meta_h: float = META_H
+    header_h: float = HEADER_H
+    footer_h: float = FOOTER_H
+    body_size: float = 10.0
+    title_size: float = 14.0
+    meta_size: float = 8.5
+
+
+def _mm(points: float) -> float:
+    """Puntos tipográficos a milímetros."""
+    return points * 25.4 / 72.0
+
+
+def _miles(number: int) -> str:
+    return f"{number:,}".replace(",", ".")
+
+
+def _number(value: int, fmt: Formato) -> str:
+    return _miles(value) if fmt.thousands else str(value)
+
+
+@lru_cache(maxsize=32)
+def _system_font(path: str):
+    return ImageFont.truetype(path, 100)
+
+
+@lru_cache(maxsize=8192)
+def _text_width(text: str, size: float, family: str, bold: bool) -> float:
+    """Ancho del texto en milímetros para el tamaño pedido."""
+    regular, bold_path = font_files(family)
+    try:
+        font = _system_font(str(bold_path if bold else regular))
+        # La fuente se carga a 100 px; se escala al tamaño en puntos y a mm.
+        return font.getlength(text) * size * (25.4 / 72.0) / 100.0
+    except OSError:
+        return len(text) * size * (25.4 / 72.0) * 0.5
+
+
+def _split_word(word: str, width: float, size: float, family: str, bold: bool) -> list[str]:
+    chunks: list[str] = []
+    current = ""
+    for char in word:
+        candidate = current + char
+        if current and _text_width(candidate, size, family, bold) > width:
+            chunks.append(current)
+            current = char
+        else:
+            current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or [""]
+
+
+def _wrap_at(text: str, width: float, size: float, family: str, bold: bool) -> list[str]:
+    lines: list[str] = []
+    current = ""
+    for word in text.split():
+        candidate = f"{current} {word}" if current else word
+        if _text_width(candidate, size, family, bold) <= width:
+            current = candidate
+            continue
+        if current:
+            lines.append(current)
+        pieces = _split_word(word, width, size, family, bold)
+        lines.extend(pieces[:-1])
+        current = pieces[-1] if pieces else ""
+    if current:
+        lines.append(current)
+    return lines or [""]
+
+
+def wrap_text(
+    text: str,
+    width_mm: float,
+    size: float,
+    family: str,
+    bold: bool = False,
+    min_size: float = 7.0,
+) -> list[TextLine]:
+    """Ajusta el texto al ancho: achica la fuente y, si hace falta, envuelve.
+
+    Nunca recorta: todas las palabras quedan en alguna línea, y una palabra más
+    ancha que la columna se parte por caracteres.
+    """
+    raw = " ".join(str(text).replace("\r", " ").replace("\n", " ").split())
+    if not raw:
+        return [TextLine("", float(size))]
+    if width_mm <= 0:
+        return [TextLine(raw, float(size))]
+    if _text_width(raw, size, family, bold) <= width_mm:
+        return [TextLine(raw, float(size))]
+
+    candidate = float(size)
+    while candidate > min_size:
+        lines = _wrap_at(raw, width_mm, candidate, family, bold)
+        if len(lines) <= 2:
+            return [TextLine(line, candidate) for line in lines]
+        candidate = max(min_size, candidate - 0.5)
+
+    return [TextLine(line, float(min_size)) for line in _wrap_at(raw, width_mm, min_size, family, bold)]
+
+
+def _columns(fmt: Formato, content_width: float) -> list[Column]:
+    keys = ["plu", "codigo"]
+    if fmt.show_rubro:
+        keys.append("rubro")
+    keys += ["descripcion", "disponible", "precio"]
+
+    weights = []
+    for key in keys:
+        weight = BASE_WEIGHTS[key]
+        if key == "descripcion" and fmt.wide_desc:
+            weight = WIDE_DESC_WEIGHT
+        weights.append(weight)
+
+    total = sum(weights)
+    widths = [content_width * weight / total for weight in weights]
+    widths[-1] = content_width - sum(widths[:-1])
+    return [
+        Column(key=key, header=HEADERS[key], width=width, align=ALIGNS[key])
+        for key, width in zip(keys, widths)
+    ]
+
+
+def _cell_height(cell: Cell) -> float:
+    return sum(_mm(line.size) * LINE_FACTOR for line in cell.lines)
+
+
+def _row_height(cells: list[Cell], fmt: Formato) -> float:
+    nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
+    content = max((_cell_height(cell) for cell in cells), default=0.0) + 1.2
+    return round(max(nominal, content), 3)
+
+
+def _cells_for(row, columns: list[Column], fmt: Formato) -> list[Cell]:
+    values = {"plu": row.plu, "codigo": row.barcode, "rubro": row.rubro,
+              "descripcion": row.desc, "disponible": _number(row.disponible, fmt),
+              "precio": _number(row.precio, fmt)}
+    cells = []
+    for column in columns:
+        width = max(1.0, column.width - 2 * CELL_PADDING)
+        lines = wrap_text(values[column.key], width, fmt.font_size, fmt.font_family)
+        cells.append(Cell(lines=lines, align=column.align))
+    return cells
+
+
+def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool) -> Row:
+    size = float(max(6, fmt.font_size - 2))
+    cells = [Cell([TextLine("", size)], column.align) for column in columns]
+    code_index = next(index for index, column in enumerate(columns) if column.key == "codigo")
+    cells[code_index] = Cell([TextLine(alt, size)], "center")
+    nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
+    height = round(max(_mm(size) * 1.2, nominal * 0.8), 3)
+    return Row(cells=cells, height=height, zebra=zebra)
+
+
+def build_document(report: StockReport, area: int, fmt: Formato) -> Document | None:
+    """Documento paginado del área, o ``None`` si no hay ítems con stock."""
+    rows = rows_for(report, area, fmt.min_stock)
+    if not rows:
+        return None
+
+    page_width, page_height = LANDSCAPE if fmt.orientation == "horizontal" else PORTRAIT
+    margin = round(fmt.margin_cm * 10.0, 3)
+    columns = _columns(fmt, page_width - 2 * margin)
+
+    body_height = page_height - 2 * margin - TITLE_H - META_H - HEADER_H - FOOTER_H
+    pages: list[Page] = []
+    page = Page()
+    used = 0.0
+
+    for position, row in enumerate(rows):
+        cells = _cells_for(row, columns, fmt)
+        item = Row(
+            cells=cells,
+            height=_row_height(cells, fmt),
+            zebra=bool(fmt.zebra and position % 2 == 1),
+        )
+        extras = [_alt_row(alt, columns, fmt, item.zebra) for alt in row.alt_barcodes]
+        group = [item, *extras]
+        group_height = sum(part.height for part in group)
+
+        if page.rows and used + group_height > body_height:
+            pages.append(page)
+            page = Page()
+            used = 0.0
+
+        page.rows.extend(group)
+        used += group_height
+
+    if page.rows:
+        pages.append(page)
+
+    units = sum(row.disponible for row in rows)
+    dependencia = report.dependencia or "SIN DEPENDENCIA"
+    meta = " · ".join(
+        part
+        for part in (
+            dependencia,
+            report.fecha,
+            report.hora,
+            f"{_miles(len(rows))} ítems",
+            f"{_miles(units)} unidades",
+        )
+        if part
+    )
+    title = header_label(area)
+    if fmt.extra_header:
+        title = f"{title} · {fmt.extra_header}"
+
+    return Document(
+        area=area,
+        fmt=fmt,
+        columns=columns,
+        pages=pages,
+        title=title,
+        meta=meta,
+        footer_left=f"{_miles(len(rows))} ítems · {_miles(units)} unidades",
+        page_width=page_width,
+        page_height=page_height,
+        margin=margin,
+        body_size=float(fmt.font_size),
+        title_size=float(fmt.title_size),
+        meta_size=8.5,
+    )

@@ -1,0 +1,55 @@
+import pytest
+
+from stocky.layout import build_document, wrap_text
+from stocky.models import StockRow
+from stocky.presets import Formato
+
+
+def test_documento_mini_tiene_alt_y_orden(report_mini):
+    doc = build_document(report_mini, 9, Formato())
+    filas = [c.lines[0].text for page in doc.pages for r in page.rows for c in r.cells]
+    assert "00001234" in filas  # PLU
+    assert "07501068898989" in filas  # código alternativo
+    assert doc.columns[0].key == "plu" and doc.columns[-1].key == "precio"
+
+
+def test_descripcion_larga_se_envuelve_sin_perder_texto():
+    texto = "PRODUCTO CON DESCRIPCION MUY LARGA " * 8
+    lineas = wrap_text(texto.strip(), width_mm=60, size=10, family="Segoe UI")
+    assert len(lineas) > 1
+    assert "".join(l.text.replace(" ", "") for l in lineas) == texto.strip().replace(" ", "")
+
+
+def test_pagina_se_llena_y_no_pierde_filas(report_mini):
+    report_mini.rows = [
+        StockRow(9, "X", f"{i:08d}", f"0020{i:010d}", f"ITEM {i}", 1, 1, 1, 1, 100, 0)
+        for i in range(300)
+    ]
+    doc = build_document(report_mini, 9, Formato())
+    assert len(doc.pages) > 1
+    assert sum(len(p.rows) for p in doc.pages) == 300
+
+
+def test_orientacion_horizontal_y_margenes(report_mini):
+    doc = build_document(report_mini, 9, Formato(orientation="horizontal", margin_cm=0.8))
+    assert doc.page_width > doc.page_height
+    assert doc.margin == pytest.approx(8.0)
+
+
+def test_area_sin_stock_devuelve_none(report_mini):
+    assert build_document(report_mini, 8, Formato()) is None
+
+
+def test_descripcion_vacia_y_acentos_no_rompen(report_mini):
+    report_mini.rows[0].desc = ""
+    report_mini.rows[1].desc = "CAFÉ ÁMBAR · NIÑO"
+    doc = build_document(report_mini, 9, Formato())
+    assert doc is not None and doc.pages[0].rows
+    assert any(
+        c.lines[0].text == "CAFÉ ÁMBAR · NIÑO" for r in doc.pages[0].rows for c in r.cells
+    )
+
+
+def test_rubro_opcional_agrega_columna(report_mini):
+    doc = build_document(report_mini, 9, Formato(show_rubro=True))
+    assert [c.key for c in doc.columns][2] == "rubro"
