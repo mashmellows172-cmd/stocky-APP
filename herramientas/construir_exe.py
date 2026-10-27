@@ -16,12 +16,12 @@ EXE = DIST / "Stocky.exe"
 LEEME = """Stocky - versión portable
 
 1. Copiá Stocky.exe a la PC donde lo vas a usar.
-2. Arrastrá el reporte .xlsx sobre Stocky.exe para abrirlo.
+2. Arrastrá el reporte .xlsx o .csv sobre Stocky.exe para abrirlo.
    También podés ejecutarlo desde una consola pasándole la ruta del reporte.
-3. No hace falta instalar Python: el ejecutable ya lo incluye.
+3. No hace falta instalar Python ni Excel: el ejecutable ya los reemplaza.
 
-Para generar el PDF o imprimir, la PC necesita Microsoft Excel instalado.
-Guardar el .xlsx funciona sin Excel.
+La vista previa, el PDF y la impresión son nativos. La configuración y los
+presets se guardan en %APPDATA%\\Stocky\\config.json.
 
 Si Windows muestra un aviso de SmartScreen por ser un programa nuevo sin
 firma, elegí "Más información" y después "Ejecutar de todas formas".
@@ -52,8 +52,6 @@ def construir_exe() -> Path:
         str(BUILD),
         "--specpath",
         str(BUILD),
-        "--hidden-import",
-        "pythoncom",
         "--hidden-import",
         "pywintypes",
         "--hidden-import",

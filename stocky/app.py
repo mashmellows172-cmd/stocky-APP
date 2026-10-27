@@ -8,12 +8,9 @@ from pathlib import Path
 if __package__ in (None, ""):  # ejecutado como script por el acceso directo
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stocky import ui
-from stocky.parser import ParseError, read_report
-
 USO = (
-    "Arrastra el archivo del reporte (.xlsx) sobre el ícono de Stocky, "
-    "o pásalo como argumento: python stocky/app.py <reporte.xlsx>"
+    "Arrastra el archivo del reporte (.xlsx o .csv) sobre el ícono de Stocky, "
+    "o pásalo como argumento: python stocky/app.py <reporte.xlsx|.csv>"
 )
 
 
@@ -46,14 +43,19 @@ def main(argv: list[str]) -> int:
         _error(f"El archivo no existe: {path}")
         return 2
 
+    # Imports diferidos: mostrar el uso no debe cargar openpyxl ni Tk.
+    from stocky.parser import ParseError, read_report
+
     try:
         report = read_report(path)
     except ParseError as error:
         _error(f"{path}: {error}")
         return 1
-    except Exception as error:  # .xlsx corrupto, .xls antiguo, archivo que no es Excel
+    except Exception as error:  # .xlsx corrupto, .xls antiguo, archivo ilegible
         _error(f"No se pudo leer el reporte {path}: {error}")
         return 1
+
+    from stocky import ui
 
     ui.run(report, path)
     return 0

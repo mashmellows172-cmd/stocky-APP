@@ -1,0 +1,279 @@
+"""Impresión nativa de un PDF: diálogo de Windows y rasterizado por página."""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+from dataclasses import dataclass
+from pathlib import Path
+
+import pypdfium2 as pdfium
+import win32con
+import win32print
+import win32ui
+from PIL import Image, ImageWin
+
+PD_NOSELECTION = 0x00000004
+PD_PAGENUMS = 0x00000002
+PD_RETURNDC = 0x00000100
+PD_NOCURRENTPAGE = 0x00800000
+PD_USEDEVMODECOPIESANDCOLLATE = 0x00040000
+
+
+class PrintError(Exception):
+    """Error controlado al imprimir; la UI lo muestra en la barra de estado."""
+
+
+@dataclass(slots=True)
+class PrintSettings:
+    """Resultado del diálogo: DC ya configurado y páginas a enviar."""
+
+    hdc: int
+    first_page: int
+    last_page: int
+    copies: int
+
+    def release(self) -> None:
+        """Libera el DC si la impresión nunca llegó a ejecutarse."""
+        handle, self.hdc = self.hdc, 0
+        if not handle:
+            return
+        try:
+            gdi32 = ctypes.windll.gdi32
+            gdi32.DeleteDC.argtypes = [wintypes.HDC]
+            gdi32.DeleteDC.restype = wintypes.BOOL
+            gdi32.DeleteDC(wintypes.HDC(handle))
+        except Exception:
+            pass
+
+
+class PRINTDLGW(ctypes.Structure):
+    _fields_ = [
+        ("lStructSize", wintypes.DWORD),
+        ("hwndOwner", wintypes.HWND),
+        ("hDevMode", wintypes.HGLOBAL),
+        ("hDevNames", wintypes.HGLOBAL),
+        ("hDC", wintypes.HDC),
+        ("Flags", wintypes.DWORD),
+        ("nFromPage", wintypes.WORD),
+        ("nToPage", wintypes.WORD),
+        ("nMinPage", wintypes.WORD),
+        ("nMaxPage", wintypes.WORD),
+        ("nCopies", wintypes.WORD),
+        ("hInstance", wintypes.HINSTANCE),
+        ("lCustData", wintypes.LPARAM),
+        ("lpfnPrintHook", ctypes.c_void_p),
+        ("lpfnSetupHook", ctypes.c_void_p),
+        ("lpPrintTemplateName", wintypes.LPCWSTR),
+        ("lpSetupTemplateName", wintypes.LPCWSTR),
+        ("hPrintTemplate", wintypes.HGLOBAL),
+        ("hSetupTemplate", wintypes.HGLOBAL),
+    ]
+
+
+@dataclass(slots=True)
+class _DialogResult:
+    hdc: int
+    first_page: int
+    last_page: int
+    copies: int
+    use_range: bool
+
+
+_DIALOG_ERRORS = {
+    0x1004: "No se pudo cargar el controlador de la impresora",
+    0x1005: "La impresora no devolvió su configuración",
+    0x1006: "La impresora no pudo inicializarse",
+    0x1007: "No hay ninguna impresora instalada",
+    0x1008: "No hay una impresora predeterminada configurada",
+    0x100B: "No se encontró la impresora elegida",
+}
+
+
+def _dialog_error(code: int) -> str:
+    message = _DIALOG_ERRORS.get(code)
+    if message:
+        return f"{message} (código {code})"
+    return f"El diálogo de impresión falló (código {code})"
+
+
+def _print_dlg(owner: int, page_count: int) -> _DialogResult | None:
+    """Abre el diálogo de impresión de Windows; None si el usuario cancela."""
+    dialog = PRINTDLGW()
+    dialog.lStructSize = ctypes.sizeof(PRINTDLGW)
+    dialog.hwndOwner = owner
+    dialog.Flags = (
+        PD_RETURNDC | PD_NOSELECTION | PD_NOCURRENTPAGE | PD_USEDEVMODECOPIESANDCOLLATE
+    )
+    dialog.nMinPage = 1
+    dialog.nMaxPage = max(1, page_count)
+    dialog.nFromPage = 1
+    dialog.nToPage = max(1, page_count)
+    dialog.nCopies = 1
+
+    comdlg32 = ctypes.windll.comdlg32
+    comdlg32.PrintDlgW.argtypes = [ctypes.POINTER(PRINTDLGW)]
+    comdlg32.PrintDlgW.restype = wintypes.BOOL
+    comdlg32.CommDlgExtendedError.restype = wintypes.DWORD
+
+    accepted = bool(comdlg32.PrintDlgW(ctypes.byref(dialog)))
+    error = 0 if accepted else int(comdlg32.CommDlgExtendedError())
+
+    # El diálogo puede haber reservado DEVMODE/DEVNAMES incluso al fallar.
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
+    kernel32.GlobalFree.restype = wintypes.HGLOBAL
+    for attribute in ("hDevMode", "hDevNames"):
+        handle = getattr(dialog, attribute)
+        if handle:
+            kernel32.GlobalFree(handle)
+            setattr(dialog, attribute, None)
+
+    if not accepted:
+        if error:
+            raise PrintError(_dialog_error(error))
+        return None
+
+    return _DialogResult(
+        hdc=int(dialog.hDC or 0),
+        first_page=int(dialog.nFromPage),
+        last_page=int(dialog.nToPage),
+        copies=int(dialog.nCopies),
+        use_range=bool(dialog.Flags & PD_PAGENUMS),
+    )
+
+
+def ask_print_settings(page_count: int, owner: int = 0) -> PrintSettings | None:
+    """Pide impresora, copias y rango; devuelve None si se cancela."""
+    total = max(1, int(page_count))
+    result = _print_dlg(owner, total)
+    if result is None:
+        return None
+    if not result.hdc:
+        raise PrintError("El diálogo no devolvió una impresora disponible")
+    if result.use_range:
+        first = max(1, min(result.first_page, total))
+        last = max(first, min(result.last_page, total))
+    else:
+        first, last = 1, total
+    return PrintSettings(
+        hdc=result.hdc,
+        first_page=first,
+        last_page=last,
+        copies=max(1, result.copies),
+    )
+
+
+def _fit_rect(paper_w: int, paper_h: int, image_w: int, image_h: int) -> tuple[int, int, int, int]:
+    """Centra la imagen en el papel sin deformarla ni recortarla."""
+    if min(paper_w, paper_h, image_w, image_h) <= 0:
+        return (0, 0, image_w, image_h)
+    scale = min(paper_w / image_w, paper_h / image_h)
+    width = max(1, round(image_w * scale))
+    height = max(1, round(image_h * scale))
+    left = (paper_w - width) // 2
+    top = (paper_h - height) // 2
+    return (left, top, left + width, top + height)
+
+
+def _printer_dc(printer: str):
+    dc = win32ui.CreateDC()
+    dc.CreatePrinterDC(printer)
+    return dc
+
+
+def _dc_from_hdc(handle: int):
+    return win32ui.CreateDCFromHandle(handle)
+
+
+def _page_rect(dc, image) -> tuple[int, int, int, int]:
+    return _fit_rect(
+        dc.GetDeviceCaps(win32con.HORZRES),
+        dc.GetDeviceCaps(win32con.VERTRES),
+        image.width,
+        image.height,
+    )
+
+
+def _send_page(dc, image, rect: tuple[int, int, int, int] | None = None) -> None:
+    if rect is None:
+        rect = (0, 0, image.width, image.height)
+    width = max(1, rect[2] - rect[0])
+    height = max(1, rect[3] - rect[1])
+    # Reducir en PIL da mejor calidad; ampliar lo deja a GDI para no gastar memoria.
+    if width * height < image.width * image.height:
+        image = image.resize((width, height), Image.Resampling.LANCZOS)
+        rect = (rect[0], rect[1], rect[0] + width, rect[1] + height)
+    ImageWin.Dib(image).draw(dc.GetHandleOutput(), rect)
+
+
+def print_pdf(
+    pdf: Path,
+    dpi: int = 300,
+    printer: str | None = None,
+    settings: PrintSettings | None = None,
+) -> int:
+    """Imprime las páginas pedidas y devuelve cuántas se enviaron.
+
+    Con ``settings`` usa el DC y el rango elegidos en el diálogo; sin él
+    conserva el camino de impresora predeterminada.
+    """
+    path = Path(pdf)
+    if not path.exists():
+        raise PrintError(f"El PDF no existe: {path}")
+    if settings is not None and not settings.hdc:
+        raise PrintError("No hay una impresora seleccionada")
+
+    dc = None
+    document = None
+    started = finished = False
+    printed = 0
+    try:
+        document = pdfium.PdfDocument(str(path))
+        total = len(document)
+        last_page = total if settings is None else min(settings.last_page, total)
+        first_page = 1 if settings is None else min(max(1, settings.first_page), last_page)
+
+        if settings is None:
+            dc = _printer_dc(printer or win32print.GetDefaultPrinter())
+        else:
+            dc = _dc_from_hdc(settings.hdc)
+        dc.SetMapMode(win32con.MM_TEXT)
+        dc.StartDoc("Stocky")
+        started = True
+
+        for index in range(first_page - 1, last_page):
+            page = document[index]
+            bitmap = page.render(scale=dpi / 72)
+            try:
+                image = bitmap.to_pil().convert("RGB")
+            finally:
+                bitmap.close()
+            dc.StartPage()
+            if settings is not None:
+                _send_page(dc, image, _page_rect(dc, image))
+            else:
+                _send_page(dc, image)
+            dc.EndPage()
+            printed += 1
+
+        dc.EndDoc()
+        finished = True
+        return printed
+    except Exception as exc:
+        if started and not finished and dc is not None:
+            try:
+                dc.AbortDoc()
+            except Exception:
+                pass
+        raise PrintError(f"No se pudo imprimir en la impresora: {exc}") from exc
+    finally:
+        if dc is not None:
+            try:
+                dc.DeleteDC()
+            except Exception:
+                pass
+            if settings is not None:
+                settings.hdc = 0
+        if document is not None:
+            document.close()

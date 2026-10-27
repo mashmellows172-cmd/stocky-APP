@@ -1,0 +1,158 @@
+import pypdfium2 as pdfium
+import pytest
+import win32con
+
+import stocky.printing as printing
+from stocky.printing import (
+    PrintError,
+    PrintSettings,
+    _fit_rect,
+    ask_print_settings,
+    print_pdf,
+)
+
+
+def _page_count(path) -> int:
+    document = pdfium.PdfDocument(str(path))
+    try:
+        return len(document)
+    finally:
+        document.close()
+
+
+class FakeDc:
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+        self.deleted = 0
+
+    def SetMapMode(self, mode):
+        self.calls.append("mapmode")
+
+    def GetDeviceCaps(self, cap):
+        return {win32con.HORZRES: 2480, win32con.VERTRES: 3508}.get(cap, 0)
+
+    def StartDoc(self, name):
+        self.calls.append("startdoc")
+
+    def StartPage(self):
+        self.calls.append("startpage")
+
+    def EndPage(self):
+        self.calls.append("endpage")
+
+    def EndDoc(self):
+        self.calls.append("enddoc")
+
+    def AbortDoc(self):
+        self.calls.append("abortdoc")
+
+    def DeleteDC(self):
+        self.deleted += 1
+
+
+def test_imprime_todas_las_paginas(pdf_300, monkeypatch):
+    llamadas: list[str] = []
+    fake = FakeDc(llamadas)
+    monkeypatch.setattr(printing, "_printer_dc", lambda name: fake)
+    monkeypatch.setattr(printing, "_send_page", lambda dc, img: llamadas.append("page"))
+    total = _page_count(pdf_300)
+    assert print_pdf(pdf_300) == total
+    assert llamadas.count("page") == total and llamadas[-1] == "enddoc"
+
+
+def test_sin_impresora_lanza_error_controlado(pdf_mini, monkeypatch):
+    def boom(_):
+        raise OSError("no hay impresora")
+
+    monkeypatch.setattr(printing, "_printer_dc", boom)
+    with pytest.raises(PrintError, match="impresora"):
+        print_pdf(pdf_mini)
+
+
+def test_pdf_inexistente_no_abre_dc(tmp_path, monkeypatch):
+    def boom(_):
+        raise AssertionError("no debe abrir la impresora")
+
+    monkeypatch.setattr(printing, "_printer_dc", boom)
+    with pytest.raises(PrintError, match="no existe"):
+        print_pdf(tmp_path / "nada.pdf")
+
+def _dialogo(monkeypatch, **campos):
+    resultado = printing._DialogResult(**campos)
+    monkeypatch.setattr(printing, "_print_dlg", lambda owner, pages: resultado)
+
+
+def test_dialogo_cancelado_no_devuelve_configuracion(monkeypatch):
+    monkeypatch.setattr(printing, "_print_dlg", lambda owner, pages: None)
+    assert ask_print_settings(4) is None
+
+
+def test_dialogo_todas_las_paginas(monkeypatch):
+    _dialogo(monkeypatch, hdc=77, first_page=1, last_page=4, copies=1, use_range=False)
+    ajustes = ask_print_settings(4)
+    assert (ajustes.hdc, ajustes.first_page, ajustes.last_page) == (77, 1, 4)
+
+
+def test_dialogo_usa_rango_elegido(monkeypatch):
+    _dialogo(monkeypatch, hdc=77, first_page=2, last_page=3, copies=2, use_range=True)
+    ajustes = ask_print_settings(4)
+    assert (ajustes.first_page, ajustes.last_page, ajustes.copies) == (2, 3, 2)
+
+
+def test_dialogo_recorta_rango_invalido(monkeypatch):
+    _dialogo(monkeypatch, hdc=77, first_page=0, last_page=99, copies=0, use_range=True)
+    ajustes = ask_print_settings(4)
+    assert (ajustes.first_page, ajustes.last_page, ajustes.copies) == (1, 4, 1)
+
+
+def test_dialogo_sin_dc_lanza_error_controlado(monkeypatch):
+    _dialogo(monkeypatch, hdc=0, first_page=1, last_page=1, copies=1, use_range=False)
+    with pytest.raises(PrintError, match="impresora"):
+        ask_print_settings(4)
+
+
+def test_error_del_dialogo_se_explica_en_espanol():
+    assert "predeterminada" in printing._dialog_error(0x1008)
+    assert "controlador" in printing._dialog_error(0x1004)
+    assert "0x" not in printing._dialog_error(0x1234)
+
+
+def test_impresion_usa_rango_y_libera_dc(pdf_300, monkeypatch):
+    llamadas: list[str] = []
+    fake = FakeDc(llamadas)
+    monkeypatch.setattr(printing, "_dc_from_hdc", lambda hdc: fake)
+    monkeypatch.setattr(printing, "_send_page", lambda dc, img, rect=None: llamadas.append("page"))
+    ajustes = PrintSettings(hdc=99, first_page=2, last_page=3, copies=1)
+    assert print_pdf(pdf_300, settings=ajustes) == 2
+    assert llamadas.count("page") == 2 and llamadas[-1] == "enddoc"
+    assert fake.deleted == 1 and ajustes.hdc == 0
+
+
+def test_error_al_imprimir_libera_dc(pdf_mini, monkeypatch):
+    fake = FakeDc([])
+    monkeypatch.setattr(printing, "_dc_from_hdc", lambda hdc: fake)
+
+    def boom(dc, img, rect=None):
+        raise OSError("atasco")
+
+    monkeypatch.setattr(printing, "_send_page", boom)
+    ajustes = PrintSettings(hdc=99, first_page=1, last_page=1, copies=1)
+    with pytest.raises(PrintError, match="atasco"):
+        print_pdf(pdf_mini, settings=ajustes)
+    assert fake.deleted == 1 and ajustes.hdc == 0
+
+
+def test_ajuste_centrado_al_papel():
+    assert _fit_rect(2000, 1000, 1000, 1000) == (500, 0, 1500, 1000)
+
+
+def test_ajuste_sin_cambio_si_coincide():
+    assert _fit_rect(2480, 3508, 2480, 3508) == (0, 0, 2480, 3508)
+
+
+def test_ajuste_con_papel_invalido_no_escala():
+    assert _fit_rect(0, 0, 100, 200) == (0, 0, 100, 200)
+
+
+def test_ajuste_usa_el_ancho_como_limite():
+    assert _fit_rect(1000, 2000, 4000, 1000) == (0, 875, 1000, 1125)

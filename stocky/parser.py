@@ -1,12 +1,14 @@
 """Parser del reporte "LISTADO DE EXISTENCIAS" del SAI.
 
-Acepta dos formatos y los detecta solo: el histórico con campos separados por
-``|`` y el reporte en columnas. En ambos casos produce el mismo ``StockReport``.
+Acepta tres entradas y las detecta solo: el histórico con campos separados por
+``|`` en texto (``.csv``, CP1252 o UTF-8), el mismo formato dentro de Excel y
+el reporte en columnas. En todos los casos produce el mismo ``StockReport``.
 """
 
 from __future__ import annotations
 
 import re
+from itertools import chain, islice
 from pathlib import Path
 from typing import Iterable, Sequence
 
@@ -189,26 +191,57 @@ def parse_rows(lines: Iterable[str]) -> StockReport:
     return report
 
 
+def _decode_text(raw: bytes) -> str:
+    """El SAI exporta en CP1252, pero también aceptamos UTF-8 con BOM."""
+    for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")  # pragma: no cover - latin-1 nunca falla
+
+
 def read_report(path: Path) -> StockReport:
     path = Path(path)
-    workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
-    try:
-        sheet = workbook.active
-        rows = list(sheet.iter_rows(values_only=True))
-    finally:
-        workbook.close()
-
-    if _looks_like_table(rows):
-        report = parse_table_rows(rows)
-    else:
-        lines = []
-        for row in rows:
-            cells = [str(cell) for cell in row if cell is not None]
-            if cells:
-                lines.append("".join(cells))
+    if path.suffix.lower() == ".csv":
+        lines = _decode_text(path.read_bytes()).splitlines()
         if not any("|" in line for line in lines):
             raise ParseError("Formato no soportado: no parece un Listado de existencias")
         report = parse_rows(lines)
+        report.source = path
+        return report
+
+    workbook = openpyxl.load_workbook(path, data_only=True, read_only=True)
+    try:
+        sheet = workbook.active
+        rows = sheet.iter_rows(values_only=True)
+        probe = list(islice(rows, 60))
+
+        if _looks_like_table(probe):
+            report = parse_table_rows(chain(probe, rows))
+        else:
+            saw_pipe = False
+
+            def lines():
+                nonlocal saw_pipe
+                for row in chain(probe, rows):
+                    cells = [str(cell) for cell in row if cell is not None]
+                    if not cells:
+                        continue
+                    line = "".join(cells)
+                    saw_pipe = saw_pipe or "|" in line
+                    yield line
+
+            try:
+                report = parse_rows(lines())
+            except ParseError:
+                if not saw_pipe:
+                    raise ParseError(
+                        "Formato no soportado: no parece un Listado de existencias"
+                    ) from None
+                raise
+    finally:
+        workbook.close()
 
     report.source = path
     return report

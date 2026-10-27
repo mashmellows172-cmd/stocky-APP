@@ -1,0 +1,4 @@
+pytest
+pytest-cov
+ruff
+pyinstaller==6.22.3

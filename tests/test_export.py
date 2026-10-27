@@ -4,6 +4,21 @@ from stocky.export import build_workbook, rows_for, write_area_xlsx
 from stocky.presets import Formato
 
 
+def test_sin_bordes_solo_crea_el_borde_del_encabezado(report_mini, monkeypatch):
+    import stocky.export as export
+
+    creados: list[int] = []
+    original = export.Border
+
+    def contar(*args, **kwargs):
+        creados.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(export, "Border", contar)
+    build_workbook(rows_for(report_mini, 9), 9, report_mini, Formato())
+    assert len(creados) <= 6  # solo el encabezado, no una por celda
+
+
 def test_filtra_y_ordena(report_mini):
     rows = rows_for(report_mini, area=9)
     assert [r.desc for r in rows] == ["ALFA", "BETA", "GAMMA"]
@@ -42,14 +57,19 @@ def test_alto_de_fila_acompana_la_letra(report_mini):
     assert ws.row_dimensions[6].height >= 14  # su código alternativo
 
 
+def _sin_estilo(side) -> bool:
+    return side is None or side.style is None
+
+
 def test_sin_bordes_conserva_la_salida_actual(report_mini):
     ws = build_workbook(rows_for(report_mini, 9), 9, report_mini, Formato()).active
-    assert ws["A4"].border.bottom.style == "thin"
-    assert ws["A4"].border.left is None
-    assert ws["A4"].border.right is None
-    assert ws["A4"].border.top is None
-    assert ws["A5"].border.left is None
-    assert ws["A5"].border.bottom is None
+    header = ws["A4"].border
+    assert header.bottom.style == "thin"
+    assert all(_sin_estilo(getattr(header, side)) for side in ("left", "right", "top"))
+    data = ws["A5"].border
+    assert all(
+        _sin_estilo(getattr(data, side)) for side in ("left", "right", "top", "bottom")
+    )
 
 
 def test_titulo_y_metadatos_sin_bordes(report_mini):

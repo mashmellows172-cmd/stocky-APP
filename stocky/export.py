@@ -55,6 +55,12 @@ def _border_side(style: str):
 def _apply_table_borders(ws, fmt: Formato, first_row: int, last_row: int, last_column: int) -> None:
     cell_side = _border_side(fmt.cell_border)
     table_side = _border_side(fmt.table_border)
+    if cell_side is None and table_side is None:
+        # Sin bordes configurados solo queda la línea histórica bajo el encabezado.
+        header_border = Border(bottom=THIN)
+        for column in range(1, last_column + 1):
+            ws.cell(row=first_row, column=column).border = header_border
+        return
     for row in range(first_row, last_row + 1):
         for column in range(1, last_column + 1):
             left = table_side if column == 1 and table_side else cell_side
