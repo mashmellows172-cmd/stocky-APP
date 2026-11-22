@@ -94,6 +94,9 @@ class Config:
     presets: dict[str, Formato] = field(default_factory=dict)
     last_areas: list[int] = field(default_factory=list)
     last_folder: str = ""
+    copies_by_area: dict[int, int] = field(default_factory=dict)
+    barcode_by_area: dict[int, bool] = field(default_factory=dict)
+    last_printer: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -101,6 +104,9 @@ class Config:
             "presets": {name: fmt.to_dict() for name, fmt in self.presets.items()},
             "last_areas": list(self.last_areas),
             "last_folder": self.last_folder,
+            "copies_by_area": {str(area): copies for area, copies in self.copies_by_area.items()},
+            "barcode_by_area": {str(area): value for area, value in self.barcode_by_area.items()},
+            "last_printer": self.last_printer,
         }
 
     @classmethod
@@ -116,12 +122,48 @@ class Config:
         areas = data.get("last_areas")
         last_areas = [a for a in areas if isinstance(a, int)] if isinstance(areas, list) else []
         folder = data.get("last_folder")
+        printer = data.get("last_printer")
         return cls(
             last_format=Formato.from_dict(data.get("last_format") or {}),
             presets=presets,
             last_areas=last_areas,
             last_folder=folder if isinstance(folder, str) else "",
+            copies_by_area=_area_ints(data.get("copies_by_area"), 1, 99),
+            barcode_by_area=_area_bools(data.get("barcode_by_area")),
+            last_printer=printer if isinstance(printer, str) else "",
         )
+
+
+def _area_key(value) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value)
+    return None
+
+
+def _area_ints(raw, low: int, high: int) -> dict[int, int]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[int, int] = {}
+    for key, value in raw.items():
+        area = _area_key(key)
+        if area is not None:
+            out[area] = _clamp_int(value, low, high, low)
+    return out
+
+
+def _area_bools(raw) -> dict[int, bool]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[int, bool] = {}
+    for key, value in raw.items():
+        area = _area_key(key)
+        if area is not None and isinstance(value, bool):
+            out[area] = value
+    return out
 
 
 def load_config(path: Path = DEFAULT_CONFIG_PATH) -> Config:

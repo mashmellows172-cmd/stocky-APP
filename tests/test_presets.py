@@ -45,3 +45,35 @@ def test_bordes_ida_y_vuelta(tmp_path):
     save_config(cfg, tmp_path / "config.json")
     again = load_config(tmp_path / "config.json")
     assert (again.last_format.cell_border, again.last_format.table_border) == ("punteado", "grueso")
+
+def test_config_guarda_copias_codigos_e_impresora(tmp_path):
+    cfg = Config(
+        copies_by_area={9: 5, 8: 2, 46: 2, 99: 3},
+        barcode_by_area={9: True, 46: True},
+        last_printer="EPSON169B3A",
+    )
+    save_config(cfg, tmp_path / "config.json")
+    again = load_config(tmp_path / "config.json")
+    assert again.copies_by_area == {9: 5, 8: 2, 46: 2, 99: 3}
+    assert again.barcode_by_area == {9: True, 46: True}
+    assert again.last_printer == "EPSON169B3A"
+
+
+def test_config_sanitiza_copias_y_claves_de_texto(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text(
+        '{"copies_by_area": {"9": 0, "8": 999, "x": 4}, '
+        '"barcode_by_area": {"9": true, "8": "si"}, "last_printer": 7}',
+        encoding="utf-8",
+    )
+    cfg = load_config(p)
+    assert cfg.copies_by_area == {9: 1, 8: 99}
+    assert cfg.barcode_by_area == {9: True}
+    assert cfg.last_printer == ""
+
+
+def test_json_viejo_sigue_funcionando(tmp_path):
+    p = tmp_path / "config.json"
+    p.write_text('{"last_areas": [9]}', encoding="utf-8")
+    cfg = load_config(p)
+    assert cfg.last_areas == [9] and cfg.copies_by_area == {}
