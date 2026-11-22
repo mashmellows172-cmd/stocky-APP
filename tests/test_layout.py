@@ -1,6 +1,6 @@
 import pytest
 
-from stocky.layout import build_document, wrap_text
+from stocky.layout import BARCODE_COLUMN_MIN, build_document, wrap_text
 from stocky.models import StockRow
 from stocky.presets import Formato
 
@@ -90,3 +90,59 @@ def test_codigo_alternativo_no_se_parte_a_16(report_mini):
     assert alt[0].lines[0].text == "07501068898989"
     # El tamaño alternativo base a 16 pt es 14; para entrar en la columna se achica.
     assert alt[0].lines[0].size < 14
+
+def test_codigo_de_barras_en_celda_principal_y_alternativa(report_mini):
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    codigos = [
+        cell.barcode
+        for page in doc.pages
+        for row in page.rows
+        for cell in row.cells
+        if cell.barcode
+    ]
+    assert "0200026726766" in codigos   # 00200026726766
+    assert "7501068898989" in codigos   # alternativa 07501068898989
+    assert doc.barcode_enabled and doc.barcode_skipped == 1  # BETA no es EAN-13
+
+
+def test_fila_con_barras_no_cuenta_dos_veces_el_margen(report_mini):
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    fila = doc.pages[0].rows[0]
+    assert fila.height == pytest.approx(11.857, abs=0.01)
+
+
+def test_codigo_invalido_imprime_texto_y_cuenta(report_mini):
+    report_mini.rows[1].barcode = "00200000000000"
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    assert doc.barcode_skipped >= 2
+    texto = [c.lines[0].text for r in doc.pages[0].rows for c in r.cells]
+    assert "00200000000000" in texto
+
+
+def test_sin_barcode_el_documento_no_cambia(report_mini):
+    normal = build_document(report_mini, 9, Formato())
+    con_flag = build_document(report_mini, 9, Formato(), barcode=False)
+    assert [r.height for p in normal.pages for r in p.rows] == [
+        r.height for p in con_flag.pages for r in p.rows
+    ]
+    assert all(not c.barcode for p in normal.pages for r in p.rows for c in r.cells)
+
+
+def test_piso_de_ancho_con_rubro_y_margen_grande(report_mini):
+    doc = build_document(
+        report_mini, 9,
+        Formato(show_rubro=True, margin_cm=2.0),
+        barcode=True,
+    )
+    codigo = next(c for c in doc.columns if c.key == "codigo")
+    assert codigo.width >= BARCODE_COLUMN_MIN
+
+
+def test_piso_de_ancho_en_horizontal(report_mini):
+    doc = build_document(
+        report_mini, 9,
+        Formato(show_rubro=True, margin_cm=2.0, orientation="horizontal"),
+        barcode=True,
+    )
+    codigo = next(c for c in doc.columns if c.key == "codigo")
+    assert codigo.width >= BARCODE_COLUMN_MIN

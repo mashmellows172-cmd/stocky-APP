@@ -12,6 +12,7 @@ from functools import lru_cache
 from PIL import ImageFont
 
 from .areas import header_label
+from .ean13 import gtin14_to_ean13
 from .export import rows_for
 from .fonts import font_files
 from .models import StockReport
@@ -27,6 +28,9 @@ HEADER_H = 7.5
 FOOTER_H = 6.0
 CELL_PADDING = 1.2
 LINE_FACTOR = 1.15
+BARCODE_HEIGHT = 6.0
+BARCODE_GAP = 0.6
+BARCODE_COLUMN_MIN = 32.9
 DENSITY_FACTORS = {"compacta": 1.2, "normal": 1.5, "amplia": 1.8}
 BASE_WEIGHTS = {"plu": 11.0, "codigo": 17.0, "rubro": 24.0, "descripcion": 44.0,
                 "disponible": 11.0, "precio": 13.0}
@@ -47,6 +51,7 @@ class TextLine:
 class Cell:
     lines: list[TextLine]
     align: str = "left"
+    barcode: str = ""
 
 
 @dataclass(slots=True)
@@ -88,6 +93,8 @@ class Document:
     body_size: float = 10.0
     title_size: float = 14.0
     meta_size: float = 8.5
+    barcode_enabled: bool = False
+    barcode_skipped: int = 0
 
 
 def _mm(points: float) -> float:
@@ -193,7 +200,7 @@ def _fit_line(text: str, width: float, size: float, family: str, bold: bool = Fa
     return TextLine(text, candidate)
 
 
-def _columns(fmt: Formato, content_width: float) -> list[Column]:
+def _columns(fmt: Formato, content_width: float, barcode: bool = False) -> list[Column]:
     keys = ["plu", "codigo"]
     if fmt.show_rubro:
         keys.append("rubro")
@@ -208,6 +215,19 @@ def _columns(fmt: Formato, content_width: float) -> list[Column]:
 
     total = sum(weights)
     widths = [content_width * weight / total for weight in weights]
+    if barcode:
+        # El EAN-13 al 80 % necesita 30,36 mm de contenido; con el relleno de
+        # celda, 32,9 mm de columna. Las demás columnas absorben la diferencia.
+        index = keys.index("codigo")
+        floor = min(BARCODE_COLUMN_MIN, content_width)
+        if widths[index] < floor:
+            rest_old = content_width - widths[index]
+            rest_new = content_width - floor
+            widths[index] = floor
+            if rest_old > 0:
+                for position, width in enumerate(widths):
+                    if position != index:
+                        widths[position] = width * rest_new / rest_old
     widths[-1] = content_width - sum(widths[:-1])
     return [
         Column(key=key, header=HEADERS[key], width=width, align=ALIGNS[key])
@@ -216,7 +236,10 @@ def _columns(fmt: Formato, content_width: float) -> list[Column]:
 
 
 def _cell_height(cell: Cell) -> float:
-    return sum(_mm(line.size) * LINE_FACTOR for line in cell.lines)
+    height = sum(_mm(line.size) * LINE_FACTOR for line in cell.lines)
+    if cell.barcode:
+        height += BARCODE_GAP + BARCODE_HEIGHT
+    return height
 
 
 def _row_height(cells: list[Cell], fmt: Formato) -> float:
@@ -225,11 +248,13 @@ def _row_height(cells: list[Cell], fmt: Formato) -> float:
     return round(max(nominal, content), 3)
 
 
-def _cells_for(row, columns: list[Column], fmt: Formato) -> list[Cell]:
+def _cells_for(row, columns: list[Column], fmt: Formato,
+               barcode: bool = False) -> tuple[list[Cell], int]:
     values = {"plu": row.plu, "codigo": row.barcode, "rubro": row.rubro,
               "descripcion": row.desc, "disponible": _number(row.disponible, fmt),
               "precio": _number(row.precio, fmt)}
     cells = []
+    skipped = 0
     for column in columns:
         width = max(1.0, column.width - 2 * CELL_PADDING)
         if column.key in ("plu", "codigo", "disponible", "precio"):
@@ -237,23 +262,40 @@ def _cells_for(row, columns: list[Column], fmt: Formato) -> list[Cell]:
             lines = [_fit_line(values[column.key], width, fmt.font_size, fmt.font_family)]
         else:
             lines = wrap_text(values[column.key], width, fmt.font_size, fmt.font_family)
-        cells.append(Cell(lines=lines, align=column.align))
-    return cells
+        code = ""
+        if barcode and column.key == "codigo":
+            try:
+                code = gtin14_to_ean13(values["codigo"])
+            except ValueError:
+                skipped += 1
+        cells.append(Cell(lines=lines, align=column.align, barcode=code))
+    return cells, skipped
 
 
-def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool) -> Row:
+def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool,
+             barcode: bool = False) -> tuple[Row, int]:
     size = float(max(6, fmt.font_size - 2))
     cells = [Cell([TextLine("", size)], column.align) for column in columns]
     code_index = next(index for index, column in enumerate(columns) if column.key == "codigo")
     width = max(1.0, columns[code_index].width - 2 * CELL_PADDING)
+    code = ""
+    skipped = 0
+    if barcode:
+        try:
+            code = gtin14_to_ean13(alt)
+        except ValueError:
+            skipped += 1
     # Igual que la fila principal: el código alternativo no se parte en dos.
-    cells[code_index] = Cell([_fit_line(alt, width, size, fmt.font_family)], "center")
+    cells[code_index] = Cell([_fit_line(alt, width, size, fmt.font_family)], "center", code)
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
-    height = round(max(_mm(size) * 1.2, nominal * 0.8), 3)
-    return Row(cells=cells, height=height, zebra=zebra)
+    height = max(_mm(size) * 1.2, nominal * 0.8)
+    if code:
+        height = max(height, _mm(size) * LINE_FACTOR + BARCODE_GAP + BARCODE_HEIGHT + 1.2)
+    return Row(cells=cells, height=round(height, 3), zebra=zebra), skipped
 
 
-def build_document(report: StockReport, area: int, fmt: Formato) -> Document | None:
+def build_document(report: StockReport, area: int, fmt: Formato,
+                   barcode: bool = False) -> Document | None:
     """Documento paginado del área, o ``None`` si no hay ítems con stock."""
     rows = rows_for(report, area, fmt.min_stock)
     if not rows:
@@ -261,21 +303,27 @@ def build_document(report: StockReport, area: int, fmt: Formato) -> Document | N
 
     page_width, page_height = LANDSCAPE if fmt.orientation == "horizontal" else PORTRAIT
     margin = round(fmt.margin_cm * 10.0, 3)
-    columns = _columns(fmt, page_width - 2 * margin)
+    columns = _columns(fmt, page_width - 2 * margin, barcode)
 
     body_height = page_height - 2 * margin - TITLE_H - META_H - HEADER_H - FOOTER_H
     pages: list[Page] = []
     page = Page()
     used = 0.0
+    skipped = 0
 
     for position, row in enumerate(rows):
-        cells = _cells_for(row, columns, fmt)
+        cells, code_skipped = _cells_for(row, columns, fmt, barcode)
+        skipped += code_skipped
         item = Row(
             cells=cells,
             height=_row_height(cells, fmt),
             zebra=bool(fmt.zebra and position % 2 == 1),
         )
-        extras = [_alt_row(alt, columns, fmt, item.zebra) for alt in row.alt_barcodes]
+        extras = []
+        for alt in row.alt_barcodes:
+            extra, alt_skipped = _alt_row(alt, columns, fmt, item.zebra, barcode)
+            extras.append(extra)
+            skipped += alt_skipped
         group = [item, *extras]
         group_height = sum(part.height for part in group)
 
@@ -319,4 +367,6 @@ def build_document(report: StockReport, area: int, fmt: Formato) -> Document | N
         body_size=float(fmt.font_size),
         title_size=float(fmt.title_size),
         meta_size=8.5,
+        barcode_enabled=barcode,
+        barcode_skipped=skipped,
     )
