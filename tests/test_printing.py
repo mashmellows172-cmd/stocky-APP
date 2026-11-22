@@ -53,15 +53,15 @@ class FakeDc:
 def test_imprime_todas_las_paginas(pdf_300, monkeypatch):
     llamadas: list[str] = []
     fake = FakeDc(llamadas)
-    monkeypatch.setattr(printing, "_printer_dc", lambda name: fake)
-    monkeypatch.setattr(printing, "_send_page", lambda dc, img: llamadas.append("page"))
+    monkeypatch.setattr(printing, "_printer_dc", lambda name, landscape=False: fake)
+    monkeypatch.setattr(printing, "_send_page", lambda dc, img, rect=None: llamadas.append("page"))
     total = _page_count(pdf_300)
     assert print_pdf(pdf_300) == total
     assert llamadas.count("page") == total and llamadas[-1] == "enddoc"
 
 
 def test_sin_impresora_lanza_error_controlado(pdf_mini, monkeypatch):
-    def boom(_):
+    def boom(_name, landscape=False):
         raise OSError("no hay impresora")
 
     monkeypatch.setattr(printing, "_printer_dc", boom)
@@ -70,7 +70,7 @@ def test_sin_impresora_lanza_error_controlado(pdf_mini, monkeypatch):
 
 
 def test_pdf_inexistente_no_abre_dc(tmp_path, monkeypatch):
-    def boom(_):
+    def boom(_name, landscape=False):
         raise AssertionError("no debe abrir la impresora")
 
     monkeypatch.setattr(printing, "_printer_dc", boom)
@@ -156,3 +156,59 @@ def test_ajuste_con_papel_invalido_no_escala():
 
 def test_ajuste_usa_el_ancho_como_limite():
     assert _fit_rect(1000, 2000, 4000, 1000) == (0, 875, 1000, 1125)
+
+def test_copias_compaginadas_repiten_cada_pagina(pdf_mini, monkeypatch):
+    llamadas: list[str] = []
+    fake = FakeDc(llamadas)
+    monkeypatch.setattr(printing, "_printer_dc", lambda name, landscape=False: fake)
+    monkeypatch.setattr(printing, "_send_page", lambda dc, img, rect=None: llamadas.append("page"))
+    total = _page_count(pdf_mini)
+    assert print_pdf(pdf_mini, copies=2) == total * 2
+    assert llamadas.count("page") == total * 2
+    assert llamadas.count("startdoc") == 1
+
+
+def test_orientacion_horizontal_se_pasa_al_dc(report_mini, tmp_path, monkeypatch):
+    from stocky.layout import build_document
+    from stocky.pdfgen import write_pdf
+    from stocky.presets import Formato
+
+    doc = build_document(report_mini, 9, Formato(orientation="horizontal"))
+    pdf = write_pdf(doc, tmp_path / "h.pdf")
+    visto: dict[str, bool] = {}
+    fake = FakeDc([])
+
+    def fake_dc(name, landscape=False):
+        visto["landscape"] = landscape
+        return fake
+
+    monkeypatch.setattr(printing, "_printer_dc", fake_dc)
+    monkeypatch.setattr(printing, "_send_page", lambda dc, img, rect=None: None)
+    print_pdf(pdf)
+    assert visto["landscape"] is True
+
+
+def test_impresoras_virtuales_se_detectan():
+    assert printing._is_virtual("Microsoft Print to PDF")
+    assert printing._is_virtual("OneNote (Desktop)")
+    assert not printing._is_virtual("EPSON169B3A (L4260 Series)")
+
+
+def test_lista_de_impresoras_pone_las_fisicas_primero(monkeypatch):
+    monkeypatch.setattr(
+        printing.win32print,
+        "EnumPrinters",
+        lambda level: [
+            (2, "OneNote (Desktop)", "OneNote (Desktop)", ""),
+            (2, "EPSON169B3A (L4260 Series)", "EPSON169B3A (L4260 Series)", ""),
+        ],
+    )
+    assert printing.list_printers() == ["EPSON169B3A (L4260 Series)", "OneNote (Desktop)"]
+
+
+def test_lista_de_impresoras_no_rompe_sin_spooler(monkeypatch):
+    def boom(level):
+        raise OSError("spooler apagado")
+
+    monkeypatch.setattr(printing.win32print, "EnumPrinters", boom)
+    assert printing.list_printers() == []

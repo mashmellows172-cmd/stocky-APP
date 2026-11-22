@@ -19,6 +19,14 @@ PD_RETURNDC = 0x00000100
 PD_NOCURRENTPAGE = 0x00800000
 PD_USEDEVMODECOPIESANDCOLLATE = 0x00040000
 
+DM_ORIENTATION = 0x00000001
+DM_IN_BUFFER = 0x00000008
+DM_OUT_BUFFER = 0x00000002
+
+# Se llena cuando el driver rechaza el DEVMODE y la orientación queda a cargo
+# del controlador; la ventana de lote lo muestra al terminar.
+last_orientation_warning = ""
+
 
 class PrintError(Exception):
     """Error controlado al imprimir; la UI lo muestra en la barra de estado."""
@@ -176,10 +184,131 @@ def _fit_rect(paper_w: int, paper_h: int, image_w: int, image_h: int) -> tuple[i
     return (left, top, left + width, top + height)
 
 
-def _printer_dc(printer: str):
+def _printer_dc(printer: str, landscape: bool = False):
+    """DC de la impresora con la orientación fijada, sin abrir diálogos."""
+    global last_orientation_warning
+    buffer = _devmode(printer, landscape)
+    if buffer is not None:
+        gdi32 = ctypes.windll.gdi32
+        gdi32.CreateDCW.argtypes = [
+            wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p
+        ]
+        gdi32.CreateDCW.restype = wintypes.HDC
+        handle = gdi32.CreateDCW(None, printer, None, ctypes.cast(buffer, ctypes.c_void_p))
+        if handle:
+            return win32ui.CreateDCFromHandle(handle)
+    last_orientation_warning = (
+        "La impresora no aceptó la orientación; puede salir girada. "
+        "Revisá la configuración del controlador."
+    )
     dc = win32ui.CreateDC()
     dc.CreatePrinterDC(printer)
     return dc
+
+
+class DEVMODEW(ctypes.Structure):
+    """DEVMODEW de Windows; solo se usa para fijar ``dmOrientation``."""
+
+    _fields_ = [
+        ("dmDeviceName", wintypes.WCHAR * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("dmOrientation", ctypes.c_short),
+        ("dmPaperSize", ctypes.c_short),
+        ("dmPaperLength", ctypes.c_short),
+        ("dmPaperWidth", ctypes.c_short),
+        ("dmScale", ctypes.c_short),
+        ("dmCopies", ctypes.c_short),
+        ("dmDefaultSource", ctypes.c_short),
+        ("dmPrintQuality", ctypes.c_short),
+        ("dmColor", ctypes.c_short),
+        ("dmDuplex", ctypes.c_short),
+        ("dmYResolution", ctypes.c_short),
+        ("dmTTOption", ctypes.c_short),
+        ("dmCollate", ctypes.c_short),
+        ("dmFormName", wintypes.WCHAR * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
+
+
+def _devmode(printer: str, landscape: bool):
+    """Buffer DEVMODE con la orientación pedida, o ``None`` si el driver falla."""
+    try:
+        hprinter = win32print.OpenPrinter(printer)
+    except Exception:
+        return None
+    try:
+        properties = ctypes.WinDLL("winspool.drv", use_last_error=True).DocumentPropertiesW
+        properties.argtypes = [
+            wintypes.HWND,
+            wintypes.HANDLE,
+            wintypes.LPWSTR,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        properties.restype = ctypes.c_long
+        handle = wintypes.HANDLE(int(hprinter))
+        needed = properties(None, handle, printer, None, None, 0)
+        if needed <= 0:
+            return None
+        buffer = ctypes.create_string_buffer(needed)
+        address = ctypes.cast(buffer, ctypes.c_void_p)
+        if properties(None, handle, printer, address, None, DM_OUT_BUFFER) < 0:
+            return None
+        devmode = ctypes.cast(buffer, ctypes.POINTER(DEVMODEW)).contents
+        devmode.dmOrientation = 2 if landscape else 1
+        devmode.dmFields |= DM_ORIENTATION
+        mode = properties(None, handle, printer, address, address, DM_IN_BUFFER | DM_OUT_BUFFER)
+        if mode < 0:
+            return None
+        return buffer
+    except Exception:
+        return None
+    finally:
+        try:
+            win32print.ClosePrinter(hprinter)
+        except Exception:
+            pass
+
+
+def _is_virtual(name: str) -> bool:
+    """Impresoras que piden un archivo en vez de sacar papel."""
+    lowered = name.lower()
+    return any(word in lowered for word in ("pdf", "onenote", "xps", "fax"))
+
+
+def list_printers() -> list[str]:
+    """Nombres instalados, físicas primero; lista vacía si el spooler falla."""
+    try:
+        entries = win32print.EnumPrinters(2)
+    except Exception:
+        return []
+    names = {entry[2] for entry in entries if len(entry) >= 3}
+    return sorted(names, key=lambda name: (_is_virtual(name), name.lower()))
+
+
+def default_printer() -> str:
+    try:
+        return win32print.GetDefaultPrinter()
+    except Exception:
+        return ""
 
 
 def _dc_from_hdc(handle: int):
@@ -212,12 +341,16 @@ def print_pdf(
     dpi: int = 300,
     printer: str | None = None,
     settings: PrintSettings | None = None,
+    copies: int = 1,
 ) -> int:
     """Imprime las páginas pedidas y devuelve cuántas se enviaron.
 
     Con ``settings`` usa el DC y el rango elegidos en el diálogo; sin él
-    conserva el camino de impresora predeterminada.
+    crea el DC de ``printer`` con la orientación del PDF y repite el trabajo
+    ``copies`` veces, compaginado y sin diálogo.
     """
+    global last_orientation_warning
+    last_orientation_warning = ""
     path = Path(pdf)
     if not path.exists():
         raise PrintError(f"El PDF no existe: {path}")
@@ -235,27 +368,30 @@ def print_pdf(
         first_page = 1 if settings is None else min(max(1, settings.first_page), last_page)
 
         if settings is None:
-            dc = _printer_dc(printer or win32print.GetDefaultPrinter())
+            landscape = False
+            if total:
+                width, height = document[0].get_size()
+                landscape = width > height
+            dc = _printer_dc(printer or default_printer(), landscape)
         else:
             dc = _dc_from_hdc(settings.hdc)
         dc.SetMapMode(win32con.MM_TEXT)
         dc.StartDoc("Stocky")
         started = True
 
-        for index in range(first_page - 1, last_page):
-            page = document[index]
-            bitmap = page.render(scale=dpi / 72)
-            try:
-                image = bitmap.to_pil().convert("RGB")
-            finally:
-                bitmap.close()
-            dc.StartPage()
-            if settings is not None:
+        rounds = max(1, int(copies)) if settings is None else 1
+        for _ in range(rounds):
+            for index in range(first_page - 1, last_page):
+                page = document[index]
+                bitmap = page.render(scale=dpi / 72)
+                try:
+                    image = bitmap.to_pil().convert("RGB")
+                finally:
+                    bitmap.close()
+                dc.StartPage()
                 _send_page(dc, image, _page_rect(dc, image))
-            else:
-                _send_page(dc, image)
-            dc.EndPage()
-            printed += 1
+                dc.EndPage()
+                printed += 1
 
         dc.EndDoc()
         finished = True
