@@ -1,8 +1,9 @@
 import pypdfium2 as pdfium
+import pytest
 
 from stocky.layout import build_document
 from stocky.models import StockRow
-from stocky.pdfgen import write_pdf
+from stocky.pdfgen import _barcode_rects, write_pdf
 from stocky.presets import Formato
 
 
@@ -16,6 +17,16 @@ def _texto(pdf_path):
         return "\n".join(page.get_textpage().get_text_range() for page in doc)
     finally:
         doc.close()
+
+
+def _tinta(pdf_path) -> int:
+    """Píxeles oscuros de la primera página, para detectar las barras."""
+    doc = pdfium.PdfDocument(str(pdf_path))
+    try:
+        image = doc[0].render(scale=2).to_pil().convert("L")
+    finally:
+        doc.close()
+    return sum(image.histogram()[:100])
 
 
 def test_pdf_carta_y_texto_completo(report_mini, tmp_path):
@@ -74,3 +85,27 @@ def test_300_filas_paginan_y_repten_cabecera(report_mini, tmp_path):
     texto = _texto(out)
     assert all(f"{i:08d}" in texto for i in range(0, 300, 17))
     assert f"Página 1 de {total}" in texto
+
+def test_los_rectangulos_quedan_dentro_del_ancho():
+    rects = _barcode_rects("0200019070135", x=0, y=0, module=0.264, height=6)
+    assert len(rects) >= 30
+    assert rects[0][0] == pytest.approx(10 * 0.264)
+    assert all(0 <= r[0] and r[0] + r[2] <= 115 * 0.264 for r in rects)
+    assert all(r[1] == 0 and r[3] == pytest.approx(6) for r in rects)
+
+
+def test_pdf_con_barras_conserva_el_texto(report_mini, tmp_path):
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    out = write_pdf(doc, tmp_path / "barras.pdf")
+    texto = _texto(out)
+    assert "00200026726766" in texto
+    assert "07501068898989" in texto
+
+
+def test_pdf_con_barras_tiene_mas_tinta(report_mini, tmp_path):
+    sin = write_pdf(_doc(report_mini), tmp_path / "sin.pdf")
+    con = write_pdf(
+        build_document(report_mini, 9, Formato(), barcode=True),
+        tmp_path / "con.pdf",
+    )
+    assert _tinta(con) > _tinta(sin) * 1.1

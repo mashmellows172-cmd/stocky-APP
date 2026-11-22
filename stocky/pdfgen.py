@@ -6,8 +6,9 @@ from pathlib import Path
 
 from fpdf import FPDF
 
+from .ean13 import ean13_bits
 from .fonts import font_files
-from .layout import LINE_FACTOR, Document
+from .layout import BARCODE_GAP, BARCODE_HEIGHT, CELL_PADDING, LINE_FACTOR, Document
 
 FONT_NAME = "Stocky"
 TITLE_FILL = (236, 253, 245)
@@ -22,6 +23,31 @@ BORDER_WIDTHS = {"fino": 0.2, "medio": 0.4, "grueso": 0.6, "punteado": 0.3}
 
 def _mm(points: float) -> float:
     return points * 25.4 / 72.0
+
+
+def _barcode_rects(
+    code: str,
+    x: float,
+    y: float,
+    module: float,
+    height: float,
+    quiet: int = 10,
+) -> list[tuple[float, float, float, float]]:
+    """Rectángulos negros del EAN-13; ``x`` es el borde de la zona quieta."""
+    bits = ean13_bits(code)
+    start = x + quiet * module
+    rects: list[tuple[float, float, float, float]] = []
+    index = 0
+    while index < len(bits):
+        if bits[index] == "0":
+            index += 1
+            continue
+        run = 1
+        while index + run < len(bits) and bits[index + run] == "1":
+            run += 1
+        rects.append((start + index * module, y, run * module, height))
+        index += run
+    return rects
 
 
 class _Writer:
@@ -130,6 +156,17 @@ class _Writer:
             pdf.text(x + dx, baseline, line.text)
             line_y += line_h
 
+    def _barcode(self, cell, x: float, y: float, width: float) -> None:
+        """Dibuja el EAN-13 centrado, con 0,5 mm de aire sobre las barras."""
+        available = width - 2 * CELL_PADDING
+        module = min(0.33, available / 115.0)
+        block = 115 * module
+        left = x + (width - block) / 2
+        pdf = self.pdf
+        pdf.set_fill_color(0, 0, 0)
+        for bx, by, bw, bh in _barcode_rects(cell.barcode, left, y, module, BARCODE_HEIGHT):
+            pdf.rect(bx, by, bw, bh, style="F")
+
     def _borders(self, x: float, y: float, width: float, height: float, style: str) -> None:
         if style == "ninguno":
             return
@@ -151,7 +188,12 @@ class _Writer:
 
         x = doc.margin
         for column, cell in zip(doc.columns, row.cells):
-            self._cell_text(x, y, column.width, row.height, cell)
+            if cell.barcode:
+                text_height = row.height - BARCODE_GAP - BARCODE_HEIGHT
+                self._cell_text(x, y, column.width, text_height, cell)
+                self._barcode(cell, x, y + text_height + BARCODE_GAP, column.width)
+            else:
+                self._cell_text(x, y, column.width, row.height, cell)
             if doc.fmt.cell_border != "ninguno":
                 self._borders(x, y, column.width, row.height, doc.fmt.cell_border)
             x += column.width
