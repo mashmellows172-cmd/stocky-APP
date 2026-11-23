@@ -20,6 +20,7 @@ from .models import StockReport
 from .pdfgen import write_pdf
 from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
 from .preview import PreviewCanvas
+from .print_batch import BatchWindow
 from .printing import PrintError, ask_print_settings, print_pdf
 from .theme import COLORS, apply as apply_theme
 from .tempfiles import cleanup_stale
@@ -93,6 +94,7 @@ class App:
         self._batch_made = 0
         self._batch_errors: list[str] = []
         self._batch_folder = output_dir(report, self.source)
+        self._batch_window: BatchWindow | None = None
 
         self._configure_window()
         self.fonts = sorted(set(tkfont.families(root)))
@@ -308,19 +310,32 @@ class App:
         self.excel_button.grid(row=0, column=2, padx=(8, 0))
         self.print_button = ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print)
         self.print_button.grid(row=0, column=3, padx=(8, 0))
+        self.batch_print_button = ttk.Button(
+            bottom, text="Imprimir seleccionadas", style="Ghost.TButton", command=self._print_batch
+        )
+        self.batch_print_button.grid(row=0, column=4, padx=(8, 0))
         self.generate_button = ttk.Button(
             bottom, text="Generar todos", style="Accent.TButton", command=self._generate_all
         )
-        self.generate_button.grid(row=0, column=4, padx=(8, 0))
+        self.generate_button.grid(row=0, column=5, padx=(8, 0))
 
     def _set_actions_enabled(self, enabled: bool, include_generate: bool = True) -> None:
         state = ["!disabled"] if enabled else ["disabled"]
-        for button in (self.open_button, self.excel_button, self.print_button):
+        for button in (
+            self.open_button,
+            self.excel_button,
+            self.print_button,
+            self.batch_print_button,
+        ):
             button.state(state)
         for widget in self._area_widgets:
             widget.state(state)
         if include_generate:
             self.generate_button.state(state)
+
+    def _update_batch_button(self) -> None:
+        enabled = bool(self.selection) and not self._batch_active and not self._printing
+        self.batch_print_button.state(["!disabled"] if enabled else ["disabled"])
 
     # -------------------------------------------------------------- utilidades
 
@@ -396,6 +411,7 @@ class App:
         if self.selection and self.current_area not in self.selection:
             self.current_area = self.selection[0]
         self.summary.configure(text=status_text(self.report, self.selection))
+        self._update_batch_button()
         self._rebuild_tabs()
         self._schedule()
 
@@ -758,6 +774,37 @@ class App:
             self._set_status(f"No se pudo imprimir: {error}", error=True)
             self._schedule_after_job()
 
+    def _print_batch(self) -> None:
+        if self._batch_active:
+            self._set_status("Esperá a que termine la generación o cancelala", error=True)
+            return
+        if self._printing:
+            self._set_status("Ya hay una impresión en curso", error=True)
+            return
+        self._sync_format()
+        if not self.selection:
+            self._set_status("Marca al menos un área para imprimir", error=True)
+            return
+        self._preview_pending = self._preview_pending or self._after is not None
+        self._cancel_scheduled()
+        self._job_seq.clear()  # la ventana de lote suplanta la vista previa en vuelo
+        self._printing = True
+        self._set_actions_enabled(False)
+        try:
+            self._batch_window = BatchWindow(self)
+        except Exception as error:
+            self._batch_window = None
+            self._printing = False
+            self._set_actions_enabled(True)
+            self._set_status(f"No se pudo abrir la impresión por lote: {error}", error=True)
+
+    def _batch_closed(self) -> None:
+        self._batch_window = None
+        self._printing = False
+        self._set_actions_enabled(True)
+        self._preview_pending = True
+        self._schedule_after_job()
+
     def _generate_all(self) -> None:
         if self._batch_active:
             self._batch_cancel()
@@ -880,6 +927,8 @@ class App:
                     return
             except tk.TclError:
                 pass
+        if self._batch_window is not None:
+            self._batch_window.close(silent=True)
         self._cancel_scheduled()
         try:
             self._sync_format()
