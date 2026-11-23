@@ -280,10 +280,21 @@ No se ejecutarán ni ampliarán suites automáticas salvo autorización explíci
   observaron antes de guardarlo.
 - `python -m py_compile stocky/ui.py stocky/theme.py` terminó sin errores. Ruff no
   estaba instalado (`No module named ruff`). El detector Impeccable devolvió `[]`.
-- Pendientes: verificación amplia y del mínimo medido, búsqueda por número y estado
-  sin resultados, restablecimiento, orientación y sincronización inversa, navegación
-  completa por teclado, scroll, estados deshabilitados y plegado desde cada destino.
-  No se ejecutaron suites automáticas ni acciones de impresión o exportación.
+- En una segunda pasada se observaron capturas de ventana restaurada de 946 × 639 px y
+  maximizada de 1536 × 816 px (incluyen decoración); no son medidas del área cliente.
+  La API de Computer Use disponible no ofrece redimensionamiento numérico y rechazó
+  un arrastre que salía de los límites de la ventana. No se comprobaron exactamente
+  940 × 600 ni 1180 × 760 de área cliente.
+- Se plegó y reabrió el mismo destino en Formato, Áreas y Presets. Buscar `09`, buscar
+  un texto sin coincidencias y limpiar el filtro conservó las cinco áreas seleccionadas;
+  el scroll movió la lista con barra superior fija. La densidad y orientación se
+  reflejaron entre barra e inspector en ambos sentidos. Restablecer formato en el
+  perfil aislado volvió la densidad a Normal sin cambiar la selección.
+- El foco de teclado alcanzaba un grupo parcialmente oculto; se añadió desplazamiento
+  al enfocar y se observó `Página` completamente visible al avanzar con Tab.
+- Pendientes: tamaños de cliente exactos, recorrido completo por teclado, estados
+  deshabilitados y DPI adicional. No se ejecutaron
+  suites automáticas ni acciones de impresión o exportación.
 
 ## Decisiones del constructor que no cambian el diseño
 

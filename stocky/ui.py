@@ -42,6 +42,11 @@ INSPECTOR_DESTINATIONS = {
     "areas": "Áreas",
     "presets": "Presets",
 }
+RAIL_ICON_STROKES = {
+    "formato": ((3, 3, 13, 5), (7, 5, 9, 13), (5, 12, 11, 14)),
+    "areas": ((2, 3, 6, 7), (8, 3, 12, 7), (2, 9, 6, 13), (8, 9, 12, 13)),
+    "presets": ((3, 2, 13, 4), (3, 4, 5, 14), (11, 4, 13, 14), (5, 12, 11, 14), (6, 7, 10, 9)),
+}
 
 DEBOUNCE_MS = 150
 
@@ -184,9 +189,16 @@ class App:
         rail.grid_propagate(False)
         rail.columnconfigure(0, weight=1)
         self._rail_buttons: dict[str, ttk.Button] = {}
+        self._rail_icons: dict[tuple[str, bool], tk.PhotoImage] = {}
+        for key, strokes in RAIL_ICON_STROKES.items():
+            for active, color in ((False, COLORS["ink"]), (True, COLORS["focus_border"])):
+                icon = tk.PhotoImage(master=self.root, width=16, height=16)
+                for x1, y1, x2, y2 in strokes:
+                    icon.put(color, to=(x1, y1, x2, y2))
+                self._rail_icons[key, active] = icon
         for row, (key, label) in enumerate(INSPECTOR_DESTINATIONS.items()):
             button = ttk.Button(
-                rail, text=label, style="Rail.TButton",
+                rail, text=label, image=self._rail_icons[key, False], compound="top", style="Rail.TButton",
                 command=lambda destination=key: self._show_inspector(destination),
             )
             button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
@@ -225,6 +237,7 @@ class App:
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
         self._wheel(canvas, inspector)
+        self.root.bind("<FocusIn>", self._reveal_inspector_focus, add="+")
 
         self._inspector_panels: dict[str, ttk.Frame] = {}
         for key, build in (
@@ -236,6 +249,21 @@ class App:
             panel.columnconfigure(0, weight=1)
             build(panel)
             self._inspector_panels[key] = panel
+
+    def _reveal_inspector_focus(self, event: tk.Event) -> None:
+        widget = event.widget
+        ancestor = widget
+        while ancestor is not None and ancestor is not self._inspector_content:
+            ancestor = ancestor.master
+        if ancestor is None or not widget.winfo_viewable():
+            return
+        canvas = self._inspector_canvas
+        top = widget.winfo_rooty() - canvas.winfo_rooty()
+        bottom = top + widget.winfo_height()
+        delta = min(top, 0) if top < 0 else max(bottom - canvas.winfo_height(), 0)
+        bounds = canvas.bbox("all")
+        if delta and bounds and bounds[3] > 0:
+            canvas.yview_moveto((canvas.canvasy(0) + delta) / bounds[3])
 
     def _show_inspector(self, destination: str) -> None:
         if destination not in self._rail_buttons:
@@ -251,7 +279,10 @@ class App:
         self._inspector_panels[destination].grid(row=0, column=0, sticky="ew")
         self._inspector_title.configure(text=INSPECTOR_DESTINATIONS[destination])
         for key, button in self._rail_buttons.items():
-            button.configure(style="RailActive.TButton" if key == destination else "Rail.TButton")
+            active = key == destination
+            button.configure(
+                style="RailActive.TButton" if active else "Rail.TButton", image=self._rail_icons[key, active],
+            )
         self._set_inspector_collapsed(False)
         self._update_ui_summary()
 
