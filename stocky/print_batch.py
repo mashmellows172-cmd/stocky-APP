@@ -31,8 +31,8 @@ def copies_for(cfg: Config, area: int) -> int:
 
 
 def barcode_for(cfg: Config, area: int) -> bool:
-    """El código de barras es opt-in por área; ausente significa apagado."""
-    return bool(cfg.barcode_by_area.get(area, False))
+    """El código viene activado salvo que se apague para esa área."""
+    return bool(cfg.barcode_by_area.get(area, True))
 
 
 @dataclass(slots=True)

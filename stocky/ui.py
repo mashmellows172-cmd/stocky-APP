@@ -20,7 +20,7 @@ from .models import StockReport
 from .pdfgen import write_pdf
 from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
 from .preview import PreviewCanvas
-from .print_batch import BatchWindow
+from .print_batch import BatchWindow, barcode_for
 from .printing import PrintError, ask_print_settings, print_pdf
 from .theme import COLORS, apply as apply_theme
 from .tempfiles import cleanup_stale
@@ -516,8 +516,10 @@ class App:
         self._held_status = self._last_status
         self._schedule()
 
-    def _fmt_hash(self) -> str:
-        return json.dumps(self.fmt.to_dict(), sort_keys=True)
+    def _fmt_hash(self, area: int) -> str:
+        return json.dumps(
+            {**self.fmt.to_dict(), "barcode": barcode_for(self.cfg, area)}, sort_keys=True
+        )
 
     def _current_preview(self) -> PreviewState | None:
         return self._previews.get(self.current_area)
@@ -536,13 +538,14 @@ class App:
         if self.current_area not in self.selection:
             self.current_area = self.selection[0]
         area = self.current_area
-        fmt_hash = self._fmt_hash()
+        fmt_hash = self._fmt_hash(area)
         state = self._previews.get(area)
         if state is not None and state.fmt_hash == fmt_hash:
             self._show_preview_status(area, state)
             return
 
         fmt = Formato.from_dict(self.fmt.to_dict())
+        barcode = barcode_for(self.cfg, area)
         self._seq += 1
         seq = self._seq
         # Solo el último trabajo enviado puede entregar su resultado.
@@ -552,7 +555,7 @@ class App:
         self._preview_seq = self._status_seq
 
         def work():
-            document = build_document(self.report, area, fmt)
+            document = build_document(self.report, area, fmt, barcode)
             if document is None:
                 return area, None, path, 0, fmt_hash, seq
             try:
@@ -724,7 +727,7 @@ class App:
             self._set_status("Todavía no hay PDF de esta área", error=True)
             return
         self._sync_format()
-        if state.fmt_hash != self._fmt_hash():
+        if state.fmt_hash != self._fmt_hash(area):
             self._set_status("El formato cambió; actualizando la vista previa…")
             self._refresh_preview()
             return
@@ -844,9 +847,10 @@ class App:
         self._set_status(f"Generando área {self._batch_index + 1} de {total}…")
         folder = self._batch_folder
         fmt = self._batch_fmt
+        barcode = barcode_for(self.cfg, area)
 
         def work():
-            document = build_document(self.report, area, fmt)
+            document = build_document(self.report, area, fmt, barcode)
             if document is None:
                 return None
             folder.mkdir(parents=True, exist_ok=True)
@@ -903,7 +907,7 @@ class App:
         # Un preview en vuelo quedó suplantado por el lote: hay que regenerarlo,
         # y también si el usuario cambió el formato mientras se generaba.
         state = self._previews.get(self.current_area)
-        if state is None or state.fmt_hash != self._fmt_hash():
+        if state is None or state.fmt_hash != self._fmt_hash(self.current_area):
             self._preview_pending = True
         self._schedule_after_job()
 

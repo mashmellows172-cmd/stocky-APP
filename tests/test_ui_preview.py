@@ -104,7 +104,7 @@ def test_imprimir_abre_dialogo_y_usa_area_activa(report_mini, tmp_path, monkeypa
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     try:
         app._previews[9] = ui.PreviewState(
-            pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(), canvas=None
+            pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(9), canvas=None
         )
         app._print()
         assert pedidos == [1]
@@ -122,7 +122,7 @@ def test_imprimir_cancelado_no_envia_nada(report_mini, tmp_path, monkeypatch, ap
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     try:
         app._previews[9] = ui.PreviewState(
-            pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(), canvas=None
+            pdf=tmp_path / "a.pdf", pages=1, fmt_hash=app._fmt_hash(9), canvas=None
         )
         app._print()
         app.root.update()
@@ -289,7 +289,7 @@ def test_lote_con_preview_en_vuelo_regenera_la_vista(report_mini, tmp_path, monk
         # El lote suplantó el preview: al terminar hay que regenerarlo.
         assert _pump(
             app.root,
-            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(),
+            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(9),
             timeout=10,
         )
         _pump(app.root, lambda: False, timeout=0.5)
@@ -312,7 +312,7 @@ def test_cambio_de_formato_durante_el_lote_se_aplica_al_terminar(
         assert _pump(app.root, lambda: app.fmt.font_size == 11, timeout=10)
         assert _pump(
             app.root,
-            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(),
+            lambda: 9 in app._previews and app._previews[9].fmt_hash == app._fmt_hash(9),
             timeout=10,
         )
         _pump(app.root, lambda: False, timeout=0.5)

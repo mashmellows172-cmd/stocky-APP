@@ -39,7 +39,7 @@ def test_la_ventana_lista_las_areas_marcadas(report_mini, tmp_path, monkeypatch,
         ventana = BatchWindow(app, runner=SyncRunner())
         assert [fila.area for fila in ventana.rows] == [9]
         assert ventana.rows[0].copies == 5
-        assert ventana.rows[0].barcode is False
+        assert ventana.rows[0].barcode is True
         assert ventana.rows[0].pdf is not None
         ventana.close(silent=True)
     finally:
