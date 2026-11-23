@@ -38,9 +38,9 @@ BORDERS = {
 MARGINS = {"0,8 cm": 0.8, "1,0 cm": 1.0, "1,5 cm": 1.5, "2,0 cm": 2.0}
 ORIENTATIONS = {"Vertical": "vertical", "Horizontal": "horizontal"}
 INSPECTOR_DESTINATIONS = {
-    "formato": ("Aa", "Formato"),
-    "areas": ("▦", "Áreas"),
-    "presets": ("☆", "Presets"),
+    "formato": "Formato",
+    "areas": "Áreas",
+    "presets": "Presets",
 }
 
 DEBOUNCE_MS = 150
@@ -184,9 +184,9 @@ class App:
         rail.grid_propagate(False)
         rail.columnconfigure(0, weight=1)
         self._rail_buttons: dict[str, ttk.Button] = {}
-        for row, (key, (icon, label)) in enumerate(INSPECTOR_DESTINATIONS.items()):
+        for row, (key, label) in enumerate(INSPECTOR_DESTINATIONS.items()):
             button = ttk.Button(
-                rail, text=f"{icon}\n{label}", style="Rail.TButton",
+                rail, text=label, style="Rail.TButton",
                 command=lambda destination=key: self._show_inspector(destination),
             )
             button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
@@ -249,7 +249,7 @@ class App:
         else:
             self._area_toolbar.grid_remove()
         self._inspector_panels[destination].grid(row=0, column=0, sticky="ew")
-        self._inspector_title.configure(text=INSPECTOR_DESTINATIONS[destination][1])
+        self._inspector_title.configure(text=INSPECTOR_DESTINATIONS[destination])
         for key, button in self._rail_buttons.items():
             button.configure(style="RailActive.TButton" if key == destination else "Rail.TButton")
         self._set_inspector_collapsed(False)
@@ -387,10 +387,10 @@ class App:
         self._format_group = group
         for name, (header, body) in self._format_groups.items():
             if name == group:
-                header.configure(text=f"▾  {name}")
+                header.configure(text=f"{name} (abierto)")
                 body.grid()
             else:
-                header.configure(text=f"▸  {name}")
+                header.configure(text=name)
                 body.grid_remove()
 
     def _build_areas_inspector(self, parent: ttk.Frame) -> None:
@@ -458,7 +458,7 @@ class App:
 
     def _build_presets_inspector(self, parent: ttk.Frame) -> None:
         ttk.Button(
-            parent, text="Guardar configuración actual", style="Quick.TButton", command=self._save_preset,
+            parent, text="Guardar configuración\nactual", style="Quick.TButton", command=self._save_preset,
         ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self._preset_list_host = ttk.Frame(parent, style="Inspector.TFrame")
         self._preset_list_host.grid(row=1, column=0, sticky="ew")

@@ -1,7 +1,8 @@
 # Stocky: inspector avanzado iOS — Diseño
 
 **Fecha:** 2026-11-23  
-**Estado:** propuesto, pendiente de aprobación del usuario.  
+**Estado:** implementado; validación visual y manual parcial, con límites abajo.
+
 **Dirección elegida:** opción 3, navegación lateral con inspector contextual y barra rápida.
 
 ## Intención
@@ -265,6 +266,24 @@ Respetando las instrucciones del proyecto, la entrega se validará mediante:
   actualización de la vista previa.
 
 No se ejecutarán ni ampliarán suites automáticas salvo autorización explícita posterior.
+
+### Evidencia de implementación — 2026-11-23
+
+- Aplicación ejecutada con el reporte local indicado y `APPDATA` temporal aislado. La
+  ventana inicial quedó limitada por la pantalla disponible aproximadamente al mínimo;
+  no se verificó el tamaño amplio de 1180 × 760 ni se midió el cliente con precisión.
+- Se observaron Formato, Áreas y Presets, foco visible, cambio de grupo y permanencia
+  del grupo activo, plegado desde Presets y reapertura en Formato. Buscar `audio`
+  filtró la lista y desmarcar el resultado actualizó el contador y la vista previa.
+- La densidad cambiada en la barra rápida se reflejó en el inspector. Se guardó y aplicó
+  un preset temporal en el `APPDATA` aislado; el estado vacío y el botón completo se
+  observaron antes de guardarlo.
+- `python -m py_compile stocky/ui.py stocky/theme.py` terminó sin errores. Ruff no
+  estaba instalado (`No module named ruff`). El detector Impeccable devolvió `[]`.
+- Pendientes: verificación amplia y del mínimo medido, búsqueda por número y estado
+  sin resultados, restablecimiento, orientación y sincronización inversa, navegación
+  completa por teclado, scroll, estados deshabilitados y plegado desde cada destino.
+  No se ejecutaron suites automáticas ni acciones de impresión o exportación.
 
 ## Decisiones del constructor que no cambian el diseño
 
