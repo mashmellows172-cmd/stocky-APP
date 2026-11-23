@@ -146,3 +146,16 @@ def test_piso_de_ancho_en_horizontal(report_mini):
     )
     codigo = next(c for c in doc.columns if c.key == "codigo")
     assert codigo.width >= BARCODE_COLUMN_MIN
+
+
+def test_no_repite_codigo_en_caso_de_doble_codigo_identico(report_mini):
+    # Ítem con código principal y el mismo código repetido en alt_barcodes
+    report_mini.rows = [
+        StockRow(
+            9, "X", "00001234", "00200026726766", "ITEM REPETIDO", 1, 1, 1, 1, 100, 0,
+            ["00200026726766", "00200026726766"],
+        )
+    ]
+    doc = build_document(report_mini, 9, Formato())
+    # Debe tener únicamente 1 fila, no 3 filas repetidas
+    assert len(doc.pages[0].rows) == 1

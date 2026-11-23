@@ -117,6 +117,19 @@ class App:
 
     def _configure_window(self) -> None:
         self.root.title(f"Stocky - {self.report.fecha or self.source.stem}")
+        icon_ico = Path(__file__).resolve().parents[1] / "assets" / "stocky.ico"
+        icon_png = Path(__file__).resolve().parents[1] / "assets" / "stocky.png"
+        if icon_ico.exists():
+            try:
+                self.root.iconbitmap(str(icon_ico))
+            except Exception:
+                pass
+        if icon_png.exists():
+            try:
+                self._icon_photo = tk.PhotoImage(file=str(icon_png))
+                self.root.iconphoto(True, self._icon_photo)
+            except Exception:
+                pass
         width = min(1180, self.root.winfo_screenwidth() - 40)
         height = min(760, self.root.winfo_screenheight() - 90)
         x = max(0, (self.root.winfo_screenwidth() - width) // 2)

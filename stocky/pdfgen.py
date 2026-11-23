@@ -11,14 +11,14 @@ from .fonts import font_files
 from .layout import BARCODE_GAP, BARCODE_HEIGHT, CELL_PADDING, LINE_FACTOR, Document
 
 FONT_NAME = "Stocky"
-TITLE_FILL = (236, 253, 245)
-ACCENT = (5, 150, 105)
-META_COLOR = (100, 116, 139)
-TEXT_COLOR = (15, 23, 42)
-HEADER_FILLS = {"gris": (217, 217, 217), "verde": (198, 239, 206)}
-ZEBRA_FILL = (242, 242, 242)
-BORDER_COLOR = (128, 128, 128)
-BORDER_WIDTHS = {"fino": 0.2, "medio": 0.4, "grueso": 0.6, "punteado": 0.3}
+TITLE_FILL = (255, 255, 255)
+ACCENT = (0, 122, 255)
+META_COLOR = (142, 142, 147)
+TEXT_COLOR = (28, 28, 30)
+HEADER_FILLS = {"gris": (242, 242, 247), "verde": (235, 248, 238)}
+ZEBRA_FILL = (248, 249, 250)
+BORDER_COLOR = (229, 229, 234)
+BORDER_WIDTHS = {"fino": 0.2, "medio": 0.35, "grueso": 0.5, "punteado": 0.25}
 
 
 def _mm(points: float) -> float:
@@ -78,46 +78,62 @@ class _Writer:
     def _title(self) -> None:
         doc, pdf = self.doc, self.pdf
         x, y = doc.margin, doc.margin
+        w = doc.page_width - 2 * x
+
+        # Tarjeta de cabecera estilo iOS con fondo blanco limpio y bordes suaves
         pdf.set_fill_color(*TITLE_FILL)
-        pdf.rect(x, y, doc.page_width - 2 * x, doc.title_h, style="F")
-        pdf.set_draw_color(*ACCENT)
-        pdf.set_line_width(0.9)
-        pdf.line(x, y + doc.title_h, doc.page_width - x, y + doc.title_h)
+        pdf.set_draw_color(*BORDER_COLOR)
+        pdf.set_line_width(0.3)
+        pdf.rect(x, y, w, doc.title_h, style="FD", round_corners=True, corner_radius=2.5)
+
+        # Acento vertical sutil estilo Apple
+        pdf.set_fill_color(*ACCENT)
+        pdf.rect(x + 1.2, y + 2.0, 1.8, doc.title_h - 4.0, style="F", round_corners=True, corner_radius=0.9)
 
         self._set_font("B", doc.title_size)
         self._set_text_color(TEXT_COLOR)
-        pdf.set_xy(x + 2.5, y)
-        pdf.cell(doc.page_width - 2 * x - 5, doc.title_h, doc.title, align="L")
+        pdf.set_xy(x + 5.0, y)
+        pdf.cell(w - 10.0, doc.title_h, doc.title, align="L")
 
         extra = doc.fmt.extra_header.strip()
         if extra:
-            size = max(9.0, doc.title_size * 0.72)
+            size = max(8.5, doc.title_size * 0.7)
             self._set_font("B", size)
             self._set_text_color(ACCENT)
-            pdf.set_xy(x + 2.5, y)
-            pdf.cell(doc.page_width - 2 * x - 5, doc.title_h, extra, align="R")
+            ew = pdf.get_string_width(extra) + 6.0
+            eh = doc.title_h - 4.0
+            ex = x + w - ew - 2.5
+            ey = y + 2.0
+            pdf.set_fill_color(235, 245, 255)
+            pdf.set_draw_color(*ACCENT)
+            pdf.set_line_width(0.2)
+            pdf.rect(ex, ey, ew, eh, style="FD", round_corners=True, corner_radius=2.0)
+            pdf.set_xy(ex, ey)
+            pdf.cell(ew, eh, extra, align="C")
 
     def _meta(self) -> None:
         doc, pdf = self.doc, self.pdf
         self._set_font("", doc.meta_size)
         self._set_text_color(META_COLOR)
-        pdf.set_xy(doc.margin + 1, doc.margin + doc.title_h)
-        pdf.cell(doc.page_width - 2 * doc.margin - 2, doc.meta_h, doc.meta, align="L")
+        pdf.set_xy(doc.margin + 2.0, doc.margin + doc.title_h + 1.0)
+        pdf.cell(doc.page_width - 2 * doc.margin - 4.0, doc.meta_h, doc.meta, align="L")
 
     def _table_header(self) -> float:
         doc, pdf = self.doc, self.pdf
-        y = doc.margin + doc.title_h + doc.meta_h
-        fill = HEADER_FILLS.get(doc.fmt.header_fill)
-        if fill:
-            pdf.set_fill_color(*fill)
-            pdf.rect(doc.margin, y, doc.page_width - 2 * doc.margin, doc.header_h, style="F")
+        y = doc.margin + doc.title_h + doc.meta_h + 1.0
+        w = doc.page_width - 2 * doc.margin
+        fill = HEADER_FILLS.get(doc.fmt.header_fill) or (242, 242, 247)
+        pdf.set_fill_color(*fill)
+        pdf.set_draw_color(*BORDER_COLOR)
+        pdf.set_line_width(0.25)
+        pdf.rect(doc.margin, y, w, doc.header_h, style="FD", round_corners=True, corner_radius=1.8)
 
-        self._set_font("B", doc.body_size)
-        self._set_text_color(TEXT_COLOR)
+        self._set_font("B", max(7.0, doc.body_size * 0.9))
+        self._set_text_color((110, 110, 115))
         x = doc.margin
         margin = pdf.c_margin
         for column in doc.columns:
-            size = float(doc.body_size)
+            size = float(doc.body_size * 0.9)
             while size > 6.0:
                 self._set_font("B", size)
                 if pdf.get_string_width(column.header) + 2 * margin <= column.width:
@@ -134,8 +150,8 @@ class _Writer:
         return y + doc.header_h
 
     def _cell_text(self, x: float, y: float, width: float, height: float, cell) -> None:
-        # El layout ya cort? el texto y fij? la alineaci?n; ``text`` evita el
-        # costo de ``cell`` (estado gr?fico y ajuste de l?nea) por cada celda.
+        # El layout ya cortó el texto y fijó la alineación; ``text`` evita el
+        # costo de ``cell`` (estado gráfico y ajuste de línea) por cada celda.
         pdf = self.pdf
         margin = pdf.c_margin
         align = cell.align[0].upper()
@@ -155,6 +171,42 @@ class _Writer:
             baseline = line_y + line_h / 2 + 0.3 * pdf.font_size
             pdf.text(x + dx, baseline, line.text)
             line_y += line_h
+
+    def _stock_badge(self, x: float, y: float, width: float, height: float, cell) -> None:
+        if not cell.lines:
+            return
+        raw_text = cell.lines[0].text
+        try:
+            val = int(raw_text.replace(".", "").replace(",", "").strip())
+        except ValueError:
+            val = 999
+
+        if val == 0:
+            fill = (242, 242, 247)
+            color = (142, 142, 147)
+        elif val == 1:
+            fill = (255, 235, 235)
+            color = (215, 0, 21)
+        elif val <= 5:
+            fill = (255, 244, 229)
+            color = (201, 59, 0)
+        else:
+            fill = (235, 248, 238)
+            color = (36, 138, 61)
+
+        pdf = self.pdf
+        badge_w = min(width - 2.0, 16.0)
+        badge_h = min(height - 1.2, 4.4)
+        bx = x + width - badge_w - 1.5
+        by = y + (height - badge_h) / 2.0
+
+        pdf.set_fill_color(*fill)
+        pdf.rect(bx, by, badge_w, badge_h, style="F", round_corners=True, corner_radius=1.8)
+
+        self._set_font("B", min(cell.lines[0].size, 8.5))
+        self._set_text_color(color)
+        tw = pdf.get_string_width(raw_text)
+        pdf.text(bx + (badge_w - tw) / 2.0, by + badge_h / 2.0 + 0.3 * pdf.font_size, raw_text)
 
     def _barcode(self, cell, x: float, y: float, width: float) -> None:
         """Dibuja el EAN-13 centrado, con 0,5 mm de aire sobre las barras."""
@@ -188,7 +240,9 @@ class _Writer:
 
         x = doc.margin
         for column, cell in zip(doc.columns, row.cells):
-            if cell.barcode:
+            if column.key == "disponible" and cell.lines:
+                self._stock_badge(x, y, column.width, row.height, cell)
+            elif cell.barcode:
                 text_height = row.height - BARCODE_GAP - BARCODE_HEIGHT
                 self._cell_text(x, y, column.width, text_height, cell)
                 self._barcode(cell, x, y + text_height + BARCODE_GAP, column.width)
@@ -202,15 +256,19 @@ class _Writer:
     def _table_border(self, top: float, bottom: float) -> None:
         doc = self.doc
         style = doc.fmt.table_border
+        pdf = self.pdf
+        w = doc.page_width - 2 * doc.margin
+        h = bottom - top
         if style == "ninguno":
             if doc.fmt.cell_border == "ninguno":
                 # Línea fina bajo la cabecera para separar los títulos de la tabla.
-                pdf = self.pdf
                 pdf.set_draw_color(*BORDER_COLOR)
                 pdf.set_line_width(0.2)
                 pdf.line(doc.margin, top, doc.page_width - doc.margin, top)
             return
-        self._borders(doc.margin, top, doc.page_width - 2 * doc.margin, bottom - top, style)
+        pdf.set_draw_color(*BORDER_COLOR)
+        pdf.set_line_width(BORDER_WIDTHS.get(style, 0.2))
+        pdf.rect(doc.margin, top, w, h, style="D", round_corners=True, corner_radius=2.0)
 
     def _footer(self, page_number: int) -> None:
         doc, pdf = self.doc, self.pdf

@@ -12,20 +12,28 @@ LINK = PROJECT / "Stocky.lnk"
 
 
 def crear_icono(destino: Path = ICON) -> Path:
-    from PIL import Image, ImageDraw
+    from PIL import Image
 
-    size = 256
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=44, fill="#059669")
+    source_jpg = ASSETS / "app_icon_source.jpg"
+    if source_jpg.exists():
+        image = Image.open(source_jpg).convert("RGBA")
+    else:
+        from PIL import ImageDraw
 
-    bars = [(58, 150, 92, 200), (110, 108, 144, 200), (162, 66, 196, 200)]
-    for left, top, right, bottom in bars:
-        draw.rounded_rectangle((left, top, right, bottom), radius=8, fill="#FFFFFF")
-    draw.rectangle((52, 204, 196, 212), fill="#FFFFFF")
+        size = 256
+        image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((8, 8, size - 8, size - 8), radius=44, fill="#059669")
+
+        bars = [(58, 150, 92, 200), (110, 108, 144, 200), (162, 66, 196, 200)]
+        for left, top, right, bottom in bars:
+            draw.rounded_rectangle((left, top, right, bottom), radius=8, fill="#FFFFFF")
+        draw.rectangle((52, 204, 196, 212), fill="#FFFFFF")
 
     destino.parent.mkdir(parents=True, exist_ok=True)
-    image.save(destino, sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    image.save(destino, sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
+    png_dest = destino.with_suffix(".png")
+    image.save(png_dest)
     return destino
 
 

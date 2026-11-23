@@ -62,7 +62,7 @@ class PreviewCanvas(tk.Canvas):
     MIN_SCALE = 0.8
 
     def __init__(self, master, **kwargs) -> None:
-        kwargs.setdefault("bg", "#EEF1F4")
+        kwargs.setdefault("bg", "#E5E5EA")
         kwargs.setdefault("highlightthickness", 0)
         super().__init__(master, **kwargs)
         self._pdf: Path | None = None
@@ -140,6 +140,16 @@ class PreviewCanvas(tk.Canvas):
             for index in range(self._page_count)
         ]
         for index, y in enumerate(self._page_y):
+            for offset, s_color in ((3, "#E2E8F0"), (2, "#CBD5E1"), (1, "#94A3B8")):
+                self.create_rectangle(
+                    self._page_x + offset,
+                    y + offset,
+                    self._page_x + self._page_w + offset,
+                    y + self._page_h + offset,
+                    fill=s_color,
+                    outline="",
+                    tags=("page-shadow", f"shadow-{index}"),
+                )
             self.create_rectangle(
                 self._page_x,
                 y,

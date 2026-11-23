@@ -320,8 +320,13 @@ def build_document(report: StockReport, area: int, fmt: Formato,
             zebra=bool(fmt.zebra and position % 2 == 1),
         )
         extras = []
+        seen_codes = {(row.barcode or "").strip()}
         for alt in row.alt_barcodes:
-            extra, alt_skipped = _alt_row(alt, columns, fmt, item.zebra, barcode)
+            clean_alt = (alt or "").strip()
+            if not clean_alt or clean_alt in seen_codes:
+                continue
+            seen_codes.add(clean_alt)
+            extra, alt_skipped = _alt_row(clean_alt, columns, fmt, item.zebra, barcode)
             extras.append(extra)
             skipped += alt_skipped
         group = [item, *extras]

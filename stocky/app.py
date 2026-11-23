@@ -36,7 +36,20 @@ def _error(message: str) -> None:
 def _ask_report() -> Path | None:
     """Pide el reporte al abrir la app sin arrastrar un archivo."""
     try:
+        import json
+        import os
         from tkinter import Tk, filedialog
+
+        init_dir = None
+        cfg_file = Path(os.environ.get("APPDATA", "")) / "Stocky" / "config.json"
+        if cfg_file.exists():
+            try:
+                data = json.loads(cfg_file.read_text(encoding="utf-8"))
+                folder = data.get("last_folder")
+                if folder and Path(folder).exists():
+                    init_dir = folder
+            except Exception:
+                pass
 
         root = Tk()
         root.withdraw()
@@ -45,6 +58,7 @@ def _ask_report() -> Path | None:
             name = filedialog.askopenfilename(
                 parent=root,
                 title="Stocky - elegí el reporte de stock",
+                initialdir=init_dir,
                 filetypes=[
                     ("Reportes de stock", "*.xlsx *.csv"),
                     ("Todos los archivos", "*.*"),
