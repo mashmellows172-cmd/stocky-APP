@@ -159,6 +159,11 @@ class BatchWindow:
             self._submit_rebuild()
         else:
             self._set_status("No hay áreas marcadas", error=True)
+        self.window.after_idle(self._grab)
+
+    def _grab(self) -> None:
+        if self._closed:
+            return
         try:
             self.window.grab_set()
         except tk.TclError:
