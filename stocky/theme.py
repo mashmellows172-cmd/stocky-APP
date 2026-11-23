@@ -19,6 +19,7 @@ COLORS = {
     "soft": "#F2F2F7",
     "grouped_bg": "#F2F2F7",
     "selected_wash": "#E2EFFF",
+    "selected_hover": "#CEE3FF",
     "secondary_surface": "#F7F7FA",
     "hover_surface": "#EBEDF3",
     "focus_border": "#005BBF",
@@ -178,7 +179,7 @@ def _configure_inspector_styles(style: ttk.Style) -> None:
         ("DangerGhost.TButton", panel, panel, COLORS["danger_ink"], (10, 6), bold, "w"),
     )
     for name, surface, border, foreground, padding, font, anchor in buttons:
-        active = selected if name == "RailActive.TButton" else hover
+        active = COLORS["selected_hover"] if name == "RailActive.TButton" else hover
         background = [("disabled", secondary), ("pressed", COLORS["grouped_bg"]), ("active", active)]
         # Clam draws two border pixels. Match the inner bevel to the fill for a hairline.
         style.configure(
