@@ -400,9 +400,9 @@ class App:
             row=0, column=0, columnspan=2, sticky="w",
         )
         self.v_area_filter = tk.StringVar()
-        ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry").grid(
-            row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6),
-        )
+        search = ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry")
+        search.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6))
+        self._area_widgets.append(search)
         for column, (label, action) in enumerate((("Todas", self._select_all), ("Las de siempre", self._select_default))):
             button = ttk.Button(toolbar, text=label, style="Quick.TButton", command=action)
             button.grid(row=2, column=column, sticky="ew", padx=(4 if column else 0, 0))
@@ -433,9 +433,11 @@ class App:
         self._area_empty = ttk.Frame(parent, style="Inspector.TFrame", padding=(0, 8))
         self._area_empty.columnconfigure(0, weight=1)
         ttk.Label(self._area_empty, text="Sin áreas coincidentes", style="InspectorMeta.TLabel").grid(row=0, column=0)
-        ttk.Button(
+        clear_search = ttk.Button(
             self._area_empty, text="Limpiar búsqueda", style="Ghost.TButton", command=lambda: self.v_area_filter.set(""),
-        ).grid(row=1, column=0, pady=(4, 0))
+        )
+        clear_search.grid(row=1, column=0, pady=(4, 0))
+        self._area_widgets.append(clear_search)
         self.v_area_filter.trace_add("write", self._filter_area_rows)
         self._filter_area_rows()
 
