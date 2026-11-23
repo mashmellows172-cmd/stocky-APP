@@ -17,6 +17,14 @@ COLORS = {
     "preview_bg": "#E5E5EA",
     "danger": "#FF3B30",
     "soft": "#F2F2F7",
+    "grouped_bg": "#F2F2F7",
+    "selected_wash": "#E2EFFF",
+    "secondary_surface": "#F7F7FA",
+    "hover_surface": "#EBEDF3",
+    "focus_border": "#005BBF",
+    "subdued_text": "#636366",
+    "field_border": "#858590",
+    "danger_ink": "#B42318",
 }
 
 FONT_STACK = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Calibri", "Arial", "Tahoma"]
@@ -128,4 +136,140 @@ def apply(root: tk.Misc) -> None:
         bordercolor=COLORS["line"],
         lightcolor=COLORS["line"],
         darkcolor=COLORS["line"],
+    )
+
+    _configure_inspector_styles(style)
+
+
+def _configure_inspector_styles(style: ttk.Style) -> None:
+    panel = COLORS["panel"]
+    secondary = COLORS["secondary_surface"]
+    hover = COLORS["hover_surface"]
+    selected = COLORS["selected_wash"]
+    focus = COLORS["focus_border"]
+    subdued = COLORS["subdued_text"]
+    disabled = COLORS["muted"]
+    line = COLORS["line"]
+    ink = COLORS["ink"]
+    regular = ("Segoe UI", 10)
+    bold = ("Segoe UI", 10, "bold")
+
+    style.configure("Rail.TFrame", background=secondary)
+    style.configure("Inspector.TFrame", background=panel)
+    style.configure(
+        "Group.TFrame",
+        background=panel,
+        relief="raised",
+        borderwidth=1,
+        bordercolor=line,
+        lightcolor=panel,
+        darkcolor=panel,
+    )
+    style.configure("Quickbar.TFrame", background=panel)
+    style.configure("InspectorTitle.TLabel", background=panel, foreground=ink, font=("Segoe UI", 16, "bold"))
+    style.configure("InspectorMeta.TLabel", background=panel, foreground=subdued, font=("Segoe UI", 9))
+    style.configure("Count.TLabel", background=panel, foreground=subdued, font=("Segoe UI", 9, "bold"), anchor="e")
+
+    buttons = (
+        ("Rail.TButton", secondary, secondary, ink, (6, 8), regular, "center"),
+        ("RailActive.TButton", selected, selected, focus, (6, 8), bold, "center"),
+        ("GroupHeader.TButton", secondary, secondary, ink, (10, 6), bold, "w"),
+        ("Quick.TButton", secondary, line, focus, (10, 5), bold, "center"),
+        ("DangerGhost.TButton", panel, panel, COLORS["danger_ink"], (10, 6), bold, "w"),
+    )
+    for name, surface, border, foreground, padding, font, anchor in buttons:
+        active = selected if name == "RailActive.TButton" else hover
+        background = [("disabled", secondary), ("pressed", COLORS["grouped_bg"]), ("active", active)]
+        # Clam draws two border pixels. Match the inner bevel to the fill for a hairline.
+        style.configure(
+            name,
+            background=surface,
+            foreground=foreground,
+            bordercolor=border,
+            lightcolor=surface,
+            darkcolor=surface,
+            borderwidth=1,
+            relief="raised",
+            focuscolor=focus,
+            padding=padding,
+            width=0,
+            anchor=anchor,
+            justify="center",
+            font=font,
+        )
+        style.map(
+            name,
+            background=background,
+            lightcolor=background,
+            darkcolor=background,
+            foreground=[("disabled", disabled)],
+            bordercolor=[("disabled", secondary), ("focus", focus)],
+        )
+
+    for name, surface in (("Quick.TCombobox", secondary), ("Search.TEntry", panel)):
+        style.configure(
+            name,
+            background=surface,
+            fieldbackground=surface,
+            foreground=ink,
+            bordercolor=COLORS["field_border"],
+            lightcolor=surface,
+            darkcolor=surface,
+            focuscolor=focus,
+            focuswidth=1,
+            padding=(8, 4),
+        )
+        style.map(
+            name,
+            fieldbackground=[("disabled", secondary), ("readonly", surface)],
+            foreground=[("disabled", disabled)],
+            bordercolor=[("disabled", line), ("focus", focus)],
+            lightcolor=[("disabled", secondary), ("focus", surface)],
+        )
+    style.configure("Quick.TCombobox", arrowcolor=subdued)
+    style.map(
+        "Quick.TCombobox",
+        background=[("disabled", secondary), ("pressed", hover), ("active", hover)],
+        arrowcolor=[("disabled", disabled)],
+        selectbackground=[("focus", focus), ("!focus", line)],
+        selectforeground=[("focus", COLORS["accent_ink"]), ("!focus", ink)],
+    )
+
+    style.layout(
+        "Row.TCheckbutton",
+        [
+            (
+                "Checkbutton.padding",
+                {
+                    "sticky": "nsew",
+                    "children": [
+                        ("Checkbutton.indicator", {"side": "right", "sticky": ""}),
+                        (
+                            "Checkbutton.focus",
+                            {"sticky": "nsew", "children": [("Checkbutton.label", {"sticky": "nsew"})]},
+                        ),
+                    ],
+                },
+            ),
+        ],
+    )
+    style.configure(
+        "Row.TCheckbutton",
+        background=panel,
+        foreground=ink,
+        anchor="w",
+        padding=(8, 5),
+        focuscolor=focus,
+        indicatorsize=12,
+        indicatormargin=(6, 1, 1, 1),
+        indicatorbackground=panel,
+        upperbordercolor=COLORS["field_border"],
+        lowerbordercolor=COLORS["field_border"],
+    )
+    style.map(
+        "Row.TCheckbutton",
+        background=[("disabled", panel), ("active", hover)],
+        foreground=[("disabled", disabled)],
+        indicatorbackground=[("disabled", secondary), ("selected", focus), ("pressed", hover), ("active", hover)],
+        indicatorforeground=[("disabled", subdued), ("selected", COLORS["accent_ink"])],
     )
