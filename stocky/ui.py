@@ -100,6 +100,7 @@ class App:
         self.fonts = sorted(set(tkfont.families(root)))
         apply_theme(root)
         self._build()
+        self._update_batch_button()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule()
 
