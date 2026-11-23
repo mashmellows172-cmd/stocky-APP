@@ -77,6 +77,7 @@ class App:
         cleanup_stale()
         self.temp_dir = Path(tempfile.mkdtemp(prefix="stocky_"))
         self._after: str | None = None
+        self._loading_format = False
         self._runner = JobRunner(root)
         self._tabs: dict[int, ttk.Frame] = {}
         self._area_of_tab: dict[ttk.Frame, int] = {}
@@ -197,7 +198,7 @@ class App:
         inspector.grid(row=0, column=1, sticky="ns")
         inspector.grid_propagate(False)
         inspector.columnconfigure(0, weight=1)
-        inspector.rowconfigure(1, weight=1)
+        inspector.rowconfigure(2, weight=1)
 
         header = ttk.Frame(inspector, style="Inspector.TFrame", padding=(12, 8))
         header.grid(row=0, column=0, columnspan=2, sticky="ew")
@@ -211,10 +212,12 @@ class App:
         self._inspector_meta = ttk.Label(header, style="InspectorMeta.TLabel")
         self._inspector_meta.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
+        self._area_toolbar = ttk.Frame(inspector, style="Inspector.TFrame", padding=(12, 4, 12, 6))
+        self._area_toolbar.grid(row=1, column=0, columnspan=2, sticky="ew")
         self._inspector_canvas = canvas = tk.Canvas(inspector, bg=COLORS["panel"], highlightthickness=0)
-        canvas.grid(row=1, column=0, sticky="nsew")
+        canvas.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(inspector, orient="vertical", command=canvas.yview)
-        scroll.grid(row=1, column=1, sticky="ns")
+        scroll.grid(row=2, column=1, sticky="ns")
         canvas.configure(yscrollcommand=scroll.set)
         self._inspector_content = content = ttk.Frame(canvas, style="Inspector.TFrame", padding=(12, 4, 12, 12))
         content.columnconfigure(0, weight=1)
@@ -230,7 +233,7 @@ class App:
             ("presets", self._build_presets_inspector),
         ):
             panel = ttk.Frame(content, style="Inspector.TFrame")
-            panel.columnconfigure((0, 1), weight=1)
+            panel.columnconfigure(0, weight=1)
             build(panel)
             self._inspector_panels[key] = panel
 
@@ -241,6 +244,10 @@ class App:
             self._inspector_panels[self._inspector_destination].grid_remove()
             self._inspector_canvas.yview_moveto(0)
         self._inspector_destination = destination
+        if destination == "areas":
+            self._area_toolbar.grid()
+        else:
+            self._area_toolbar.grid_remove()
         self._inspector_panels[destination].grid(row=0, column=0, sticky="ew")
         self._inspector_title.configure(text=INSPECTOR_DESTINATIONS[destination][1])
         for key, button in self._rail_buttons.items():
@@ -328,82 +335,152 @@ class App:
         ):
             variable.trace_add("write", self._schedule)
 
-    def _build_format_inspector(self, inner: ttk.Frame) -> None:
-        variable_widgets = [
-            ttk.Combobox(inner, textvariable=self.v_font, values=self.fonts, state="readonly"),
-            ttk.Spinbox(inner, from_=8, to=16, textvariable=self.v_size, width=6),
-            ttk.Spinbox(inner, from_=8, to=24, textvariable=self.v_title, width=6),
-            self._summary_selector(inner, self.v_density, DENSITIES),
-            ttk.Combobox(inner, textvariable=self.v_fill, values=list(FILLS), state="readonly"),
-            ttk.Combobox(inner, textvariable=self.v_cell_border, values=list(BORDERS), state="readonly"),
-            ttk.Combobox(inner, textvariable=self.v_table_border, values=list(BORDERS), state="readonly"),
-            ttk.Combobox(inner, textvariable=self.v_margin, values=list(MARGINS), state="readonly"),
-            self._summary_selector(inner, self.v_orientation, ORIENTATIONS),
-            ttk.Entry(inner, textvariable=self.v_extra),
-        ]
-        checks = [
+    def _build_format_inspector(self, parent: ttk.Frame) -> None:
+        self._format_groups: dict[str, tuple[ttk.Button, ttk.Frame]] = {}
+        for index, group in enumerate(("Tipografía", "Tabla", "Página")):
+            header = ttk.Button(
+                parent, style="GroupHeader.TButton", command=lambda name=group: self._show_format_group(name),
+            )
+            header.grid(row=index * 2, column=0, sticky="ew", pady=(4, 0))
+            body = ttk.Frame(parent, style="Group.TFrame", padding=(8, 0, 8, 8))
+            body.columnconfigure(0, weight=1)
+            body.grid(row=index * 2 + 1, column=0, sticky="ew")
+            self._format_groups[group] = (header, body)
+
+        typography = self._format_groups["Tipografía"][1]
+        table = self._format_groups["Tabla"][1]
+        page = self._format_groups["Página"][1]
+        typography_fields = (
+            ("Fuente", ttk.Combobox(typography, textvariable=self.v_font, values=self.fonts, state="readonly")),
+            ("Tamaño del cuerpo", ttk.Spinbox(typography, from_=8, to=16, textvariable=self.v_size, width=6)),
+            ("Tamaño del título", ttk.Spinbox(typography, from_=8, to=24, textvariable=self.v_title, width=6)),
+            ("Encabezado extra", ttk.Entry(typography, textvariable=self.v_extra)),
+        )
+        table_fields = (
+            ("Densidad", self._summary_selector(table, self.v_density, DENSITIES)),
+            ("Color del encabezado", ttk.Combobox(table, textvariable=self.v_fill, values=list(FILLS), state="readonly")),
+            ("Líneas de celdas", ttk.Combobox(table, textvariable=self.v_cell_border, values=list(BORDERS), state="readonly")),
+            ("Contorno de la tabla", ttk.Combobox(table, textvariable=self.v_table_border, values=list(BORDERS), state="readonly")),
+        )
+        page_fields = (
+            ("Orientación", self._summary_selector(page, self.v_orientation, ORIENTATIONS)),
+            ("Márgenes", ttk.Combobox(page, textvariable=self.v_margin, values=list(MARGINS), state="readonly")),
+        )
+        for body, fields in ((typography, typography_fields), (table, table_fields), (page, page_fields)):
+            for index, (label, widget) in enumerate(fields):
+                self._field(body, index * 2, label, widget)
+
+        for row, (label, variable) in enumerate((
             ("Filas alternadas", self.v_zebra),
             ("Descripción ancha", self.v_wide),
             ("Mostrar rubro", self.v_rubro),
             ("Separador de miles", self.v_thousands),
-        ]
+        ), start=len(table_fields) * 2):
+            ttk.Checkbutton(table, text=label, variable=variable, style="Row.TCheckbutton").grid(
+                row=row, column=0, columnspan=2, sticky="ew", pady=(2, 0),
+            )
+        self._show_format_group("Tabla")
 
-        row = 0
-        for text, widget in [
-            ("Fuente", variable_widgets[0]),
-            ("Tamaño del cuerpo", variable_widgets[1]),
-            ("Tamaño del título", variable_widgets[2]),
-            ("Densidad", variable_widgets[3]),
-            ("Color del encabezado", variable_widgets[4]),
-            ("Líneas de celdas", variable_widgets[5]),
-            ("Contorno de la tabla", variable_widgets[6]),
-            ("Márgenes", variable_widgets[7]),
-            ("Orientación", variable_widgets[8]),
-            ("Encabezado extra", variable_widgets[9]),
-        ]:
-            row = self._field(inner, row, text, widget)
+    def _show_format_group(self, group: str) -> None:
+        if group not in self._format_groups:
+            raise ValueError(f"Grupo de formato desconocido: {group}")
+        self._format_group = group
+        for name, (header, body) in self._format_groups.items():
+            if name == group:
+                header.configure(text=f"▾  {name}")
+                body.grid()
+            else:
+                header.configure(text=f"▸  {name}")
+                body.grid_remove()
 
-        for text, variable in checks:
-            check = ttk.Checkbutton(inner, text=text, variable=variable, style="Area.TCheckbutton")
-            check.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
-            row += 1
+    def _build_areas_inspector(self, parent: ttk.Frame) -> None:
+        toolbar = self._area_toolbar
+        toolbar.columnconfigure((0, 1), weight=1)
+        ttk.Label(toolbar, text="Buscar número o nombre", style="InspectorMeta.TLabel").grid(
+            row=0, column=0, columnspan=2, sticky="w",
+        )
+        self.v_area_filter = tk.StringVar()
+        ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry").grid(
+            row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6),
+        )
+        for column, (label, action) in enumerate((("Todas", self._select_all), ("Las de siempre", self._select_default))):
+            button = ttk.Button(toolbar, text=label, style="Quick.TButton", command=action)
+            button.grid(row=2, column=column, sticky="ew", padx=(4 if column else 0, 0))
+            self._area_widgets.append(button)
 
-    def _build_areas_inspector(self, inner: ttk.Frame) -> None:
-        row = 0
         self.area_vars: dict[int, tk.BooleanVar] = {}
-        for area, count in self.report.areas().items():
-            variable = tk.BooleanVar(value=area in self.selection)
-            name = area_name(area) or "SIN NOMBRE"
-            self.area_vars[area] = variable
+        self._area_rows: dict[int, ttk.Frame] = {}
+        for index, (area, count) in enumerate(self.report.areas().items()):
+            row = ttk.Frame(parent, style="Inspector.TFrame")
+            row.grid(row=index, column=0, sticky="ew", pady=(0, 2))
+            row.columnconfigure(1, weight=1)
+            self._area_rows[area] = row
+            self.area_vars[area] = tk.BooleanVar(value=area in self.selection)
             check = ttk.Checkbutton(
-                inner,
-                text=f"{area:02d} · {name[:18]}  ({_miles(count)})",
-                variable=variable,
-                style="Area.TCheckbutton",
+                row, text=f"{area:02d}", variable=self.area_vars[area], style="Area.TCheckbutton",
                 command=self._on_area_toggle,
             )
-            check.grid(row=row, column=0, columnspan=2, sticky="w")
+            check.grid(row=0, column=0, sticky="w")
             self._area_widgets.append(check)
-            row += 1
+            name = ttk.Label(row, text=area_name(area) or "SIN NOMBRE", style="Sidebar.TLabel", wraplength=110)
+            name.grid(row=0, column=1, sticky="ew", padx=(4, 3))
+            name.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(1, event.width)))
+            quantity = ttk.Label(row, text=_miles(count), style="Count.TLabel")
+            quantity.grid(row=0, column=2, sticky="e")
+            for label in (name, quantity):
+                label.bind("<Button-1>", lambda _event, button=check: button.invoke())
 
-        row += 1
-        todas = ttk.Button(inner, text="Todas", style="Ghost.TButton", command=self._select_all)
-        todas.grid(row=row, column=0, sticky="ew", pady=(4, 2))
-        siempre = ttk.Button(
-            inner, text="Las de siempre", style="Ghost.TButton", command=self._select_default
-        )
-        siempre.grid(row=row, column=1, sticky="ew", pady=(4, 2), padx=(4, 0))
-        self._area_widgets.extend((todas, siempre))
+        self._area_empty = ttk.Frame(parent, style="Inspector.TFrame", padding=(0, 8))
+        self._area_empty.columnconfigure(0, weight=1)
+        ttk.Label(self._area_empty, text="Sin áreas coincidentes", style="InspectorMeta.TLabel").grid(row=0, column=0)
+        ttk.Button(
+            self._area_empty, text="Limpiar búsqueda", style="Ghost.TButton", command=lambda: self.v_area_filter.set(""),
+        ).grid(row=1, column=0, pady=(4, 0))
+        self.v_area_filter.trace_add("write", self._filter_area_rows)
+        self._filter_area_rows()
 
-    def _build_presets_inspector(self, inner: ttk.Frame) -> None:
-        row = 0
-        ttk.Button(inner, text="Guardar como preset", style="Ghost.TButton", command=self._save_preset).grid(
-            row=row, column=0, columnspan=2, sticky="ew", pady=(2, 2))
-        row += 1
-        self.preset_button = ttk.Button(inner, text="Presets ▾", style="Ghost.TButton", command=self._show_presets)
-        self.preset_button.grid(row=row, column=0, sticky="ew", pady=(2, 2))
-        ttk.Button(inner, text="Restablecer", style="Ghost.TButton", command=self._reset_format).grid(
-            row=row, column=1, sticky="ew", pady=(2, 2), padx=(4, 0))
+    def _filter_area_rows(self, *_) -> None:
+        query = self.v_area_filter.get().strip().casefold()
+        matches = False
+        for area, row in self._area_rows.items():
+            if query in f"{area:02d}" or query in (area_name(area) or "SIN NOMBRE").casefold():
+                row.grid()
+                matches = True
+            else:
+                row.grid_remove()
+        if matches:
+            self._area_empty.grid_remove()
+        else:
+            self._area_empty.grid(row=0, column=0, sticky="ew")
+        self._inspector_canvas.yview_moveto(0)
+
+    def _build_presets_inspector(self, parent: ttk.Frame) -> None:
+        ttk.Button(
+            parent, text="Guardar configuración actual", style="Quick.TButton", command=self._save_preset,
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        self._preset_list_host = ttk.Frame(parent, style="Inspector.TFrame")
+        self._preset_list_host.grid(row=1, column=0, sticky="ew")
+        self._preset_list_host.columnconfigure(0, weight=1)
+        self._refresh_presets_inspector()
+        ttk.Separator(parent).grid(row=2, column=0, sticky="ew", pady=(12, 6))
+        ttk.Button(
+            parent, text="Restablecer formato", style="DangerGhost.TButton", command=self._reset_format,
+        ).grid(row=3, column=0, sticky="ew")
+
+    def _refresh_presets_inspector(self) -> None:
+        host = self._preset_list_host
+        for widget in host.winfo_children():
+            widget.destroy()
+        if not self.cfg.presets:
+            ttk.Label(host, text="Sin presets guardados", style="InspectorMeta.TLabel").grid(row=0, column=0, sticky="w")
+            return
+        for row, name in enumerate(sorted(self.cfg.presets, key=str.casefold)):
+            label = ttk.Label(host, text=name, style="Sidebar.TLabel", wraplength=130)
+            label.grid(row=row, column=0, sticky="ew", padx=(0, 6), pady=3)
+            label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(1, event.width)))
+            ttk.Button(
+                host, text="Aplicar", style="Quick.TButton", command=lambda preset=name: self._apply_preset(preset),
+            ).grid(row=row, column=1, sticky="e", pady=3)
 
     def _field(self, parent: ttk.Frame, row: int, text: str, widget: tk.Widget) -> int:
         ttk.Label(parent, text=text, style="Sidebar.TLabel").grid(
@@ -496,20 +573,24 @@ class App:
         self.fmt.extra_header = self.v_extra.get().strip()
 
     def _load_vars_from_format(self) -> None:
-        self.v_font.set(resolve_font(self.fmt.font_family, self.fonts))
-        self.v_size.set(self.fmt.font_size)
-        self.v_title.set(self.fmt.title_size)
-        self.v_density.set(_label(DENSITIES, self.fmt.density))
-        self.v_zebra.set(self.fmt.zebra)
-        self.v_fill.set(_label(FILLS, self.fmt.header_fill))
-        self.v_cell_border.set(_label(BORDERS, self.fmt.cell_border))
-        self.v_table_border.set(_label(BORDERS, self.fmt.table_border))
-        self.v_margin.set(_label(MARGINS, self.fmt.margin_cm))
-        self.v_orientation.set(_label(ORIENTATIONS, self.fmt.orientation))
-        self.v_wide.set(self.fmt.wide_desc)
-        self.v_rubro.set(self.fmt.show_rubro)
-        self.v_thousands.set(self.fmt.thousands)
-        self.v_extra.set(self.fmt.extra_header)
+        self._loading_format = True
+        try:
+            self.v_font.set(resolve_font(self.fmt.font_family, self.fonts))
+            self.v_size.set(self.fmt.font_size)
+            self.v_title.set(self.fmt.title_size)
+            self.v_density.set(_label(DENSITIES, self.fmt.density))
+            self.v_zebra.set(self.fmt.zebra)
+            self.v_fill.set(_label(FILLS, self.fmt.header_fill))
+            self.v_cell_border.set(_label(BORDERS, self.fmt.cell_border))
+            self.v_table_border.set(_label(BORDERS, self.fmt.table_border))
+            self.v_margin.set(_label(MARGINS, self.fmt.margin_cm))
+            self.v_orientation.set(_label(ORIENTATIONS, self.fmt.orientation))
+            self.v_wide.set(self.fmt.wide_desc)
+            self.v_rubro.set(self.fmt.show_rubro)
+            self.v_thousands.set(self.fmt.thousands)
+            self.v_extra.set(self.fmt.extra_header)
+        finally:
+            self._loading_format = False
         self._update_ui_summary()
 
     # ------------------------------------------------------------------ áreas
@@ -611,6 +692,8 @@ class App:
     # ------------------------------------------------------------- vista previa
 
     def _schedule(self, *_args) -> None:
+        if self._loading_format:
+            return
         if self._batch_active or self._printing:
             # El cambio no se pierde: se refresca cuando termine el trabajo.
             self._preview_pending = True
@@ -767,18 +850,10 @@ class App:
         self._sync_format()
         name = name.strip()
         self.cfg.presets[name] = Formato.from_dict(self.fmt.to_dict())
+        self._refresh_presets_inspector()
         self._update_ui_summary()
         self._save_config()
         self._set_status(f"Preset «{name}» guardado")
-
-    def _show_presets(self) -> None:
-        menu = tk.Menu(self.root, tearoff=0)
-        if not self.cfg.presets:
-            menu.add_command(label="Sin presets guardados", state="disabled")
-        for name in sorted(self.cfg.presets):
-            menu.add_command(label=name, command=lambda preset=name: self._apply_preset(preset))
-        button = self.preset_button
-        menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
 
     def _apply_preset(self, name: str) -> None:
         preset = self.cfg.presets.get(name)
