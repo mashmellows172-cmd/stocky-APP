@@ -24,9 +24,25 @@ def test_app_no_importa_la_ui_al_mostrar_uso():
     assert _import_consulta("import stocky.app, sys; print('stocky.ui' in sys.modules)") == "False"
 
 
-def test_sin_argumentos_explica_el_uso(capsys):
+def test_sin_argumentos_pide_el_reporte(monkeypatch):
+    llamadas = []
+    monkeypatch.setattr("stocky.app._ask_report", lambda: llamadas.append(True))
     assert main([]) == 2
-    assert "arrastra" in capsys.readouterr().err.lower()
+    assert llamadas == [True]
+
+
+def test_sin_argumentos_abre_el_archivo_elegido(monkeypatch, tmp_path):
+    elegido = tmp_path / "elegido.xlsx"
+    elegido.write_text("x", encoding="utf-8")
+    abiertos = []
+    import stocky.parser as parser
+    import stocky.ui as ui
+
+    monkeypatch.setattr("stocky.app._ask_report", lambda: elegido)
+    monkeypatch.setattr(parser, "read_report", lambda p: "reporte")
+    monkeypatch.setattr(ui, "run", lambda report, path: abiertos.append(path))
+    assert main([]) == 0
+    assert abiertos == [elegido]
 
 
 def test_archivo_inexistente_devuelve_error(capsys, tmp_path):
