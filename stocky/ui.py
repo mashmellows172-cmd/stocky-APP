@@ -37,6 +37,11 @@ BORDERS = {
 }
 MARGINS = {"0,8 cm": 0.8, "1,0 cm": 1.0, "1,5 cm": 1.5, "2,0 cm": 2.0}
 ORIENTATIONS = {"Vertical": "vertical", "Horizontal": "horizontal"}
+INSPECTOR_DESTINATIONS = {
+    "formato": ("Aa", "Formato"),
+    "areas": ("▦", "Áreas"),
+    "presets": ("☆", "Presets"),
+}
 
 DEBOUNCE_MS = 150
 
@@ -99,6 +104,7 @@ class App:
         self._configure_window()
         self.fonts = sorted(set(tkfont.families(root)))
         apply_theme(root)
+        self._init_format_vars()
         self._build()
         self._update_batch_button()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -148,7 +154,13 @@ class App:
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
         self._build_sidebar(body)
-        self._build_notebook(body)
+        workspace = ttk.Frame(body)
+        workspace.grid(row=0, column=1, sticky="nsew")
+        workspace.columnconfigure(0, weight=1)
+        workspace.rowconfigure(1, weight=1)
+        self._build_quickbar(workspace)
+        self._show_inspector("formato")
+        self._build_notebook(workspace)
         self._build_bottom()
 
     def _build_top(self) -> None:
@@ -163,27 +175,126 @@ class App:
         )
 
     def _build_sidebar(self, body: ttk.Frame) -> None:
-        holder = ttk.Frame(body, style="Sidebar.TFrame", width=264)
-        holder.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
-        holder.grid_propagate(False)
-        holder.rowconfigure(0, weight=1)
-        holder.columnconfigure(0, weight=1)
+        shell = ttk.Frame(body)
+        shell.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
+        shell.rowconfigure(0, weight=1)
+        rail = ttk.Frame(shell, style="Rail.TFrame", width=92, padding=(4, 8))
+        rail.grid(row=0, column=0, sticky="ns")
+        rail.grid_propagate(False)
+        rail.columnconfigure(0, weight=1)
+        self._rail_buttons: dict[str, ttk.Button] = {}
+        for row, (key, (icon, label)) in enumerate(INSPECTOR_DESTINATIONS.items()):
+            button = ttk.Button(
+                rail, text=f"{icon}\n{label}", style="Rail.TButton",
+                command=lambda destination=key: self._show_inspector(destination),
+            )
+            button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
+            self._rail_buttons[key] = button
 
-        canvas = tk.Canvas(holder, bg=COLORS["panel"], highlightthickness=0, width=248)
-        canvas.grid(row=0, column=0, sticky="nsew")
-        scroll = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
+        self._inspector_collapsed = False
+        self._inspector_destination = "formato"
+        self._inspector_frame = inspector = ttk.Frame(shell, style="Inspector.TFrame", width=264)
+        inspector.grid(row=0, column=1, sticky="ns")
+        inspector.grid_propagate(False)
+        inspector.columnconfigure(0, weight=1)
+        inspector.rowconfigure(1, weight=1)
+
+        header = ttk.Frame(inspector, style="Inspector.TFrame", padding=(12, 8))
+        header.grid(row=0, column=0, columnspan=2, sticky="ew")
+        header.columnconfigure(0, weight=1)
+        self._inspector_title = ttk.Label(header, style="InspectorTitle.TLabel")
+        self._inspector_title.grid(row=0, column=0, sticky="w")
+        ttk.Button(
+            header, text="Plegar", style="Quick.TButton",
+            command=lambda: self._set_inspector_collapsed(True),
+        ).grid(row=0, column=1, sticky="e")
+        self._inspector_meta = ttk.Label(header, style="InspectorMeta.TLabel")
+        self._inspector_meta.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+        self._inspector_canvas = canvas = tk.Canvas(inspector, bg=COLORS["panel"], highlightthickness=0)
+        canvas.grid(row=1, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(inspector, orient="vertical", command=canvas.yview)
+        scroll.grid(row=1, column=1, sticky="ns")
         canvas.configure(yscrollcommand=scroll.set)
-
-        inner = ttk.Frame(canvas, style="Sidebar.TFrame", padding=(14, 12))
-        window = canvas.create_window((0, 0), window=inner, anchor="nw")
-        inner.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
+        self._inspector_content = content = ttk.Frame(canvas, style="Inspector.TFrame", padding=(12, 4, 12, 12))
+        content.columnconfigure(0, weight=1)
+        window = canvas.create_window((0, 0), window=content, anchor="nw")
+        content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda event: canvas.itemconfigure(window, width=event.width))
-        self._wheel(canvas, holder)
+        self._wheel(canvas, inspector)
 
-        inner.columnconfigure(0, weight=1)
-        inner.columnconfigure(1, weight=1)
+        self._inspector_panels: dict[str, ttk.Frame] = {}
+        for key, build in (
+            ("formato", self._build_format_inspector),
+            ("areas", self._build_areas_inspector),
+            ("presets", self._build_presets_inspector),
+        ):
+            panel = ttk.Frame(content, style="Inspector.TFrame")
+            panel.columnconfigure((0, 1), weight=1)
+            build(panel)
+            self._inspector_panels[key] = panel
 
+    def _show_inspector(self, destination: str) -> None:
+        if destination not in self._rail_buttons:
+            raise ValueError(f"Destino de inspector desconocido: {destination}")
+        if destination != self._inspector_destination:
+            self._inspector_panels[self._inspector_destination].grid_remove()
+            self._inspector_canvas.yview_moveto(0)
+        self._inspector_destination = destination
+        self._inspector_panels[destination].grid(row=0, column=0, sticky="ew")
+        self._inspector_title.configure(text=INSPECTOR_DESTINATIONS[destination][1])
+        for key, button in self._rail_buttons.items():
+            button.configure(style="RailActive.TButton" if key == destination else "Rail.TButton")
+        self._set_inspector_collapsed(False)
+        self._update_ui_summary()
+
+    def _set_inspector_collapsed(self, collapsed: bool) -> None:
+        self._inspector_collapsed = collapsed
+        if collapsed:
+            self._inspector_frame.grid_remove()
+            self._rail_buttons[self._inspector_destination].focus_set()
+        else:
+            self._inspector_frame.grid()
+
+    def _build_quickbar(self, parent: ttk.Frame) -> None:
+        bar = ttk.Frame(parent, style="Quickbar.TFrame", padding=(10, 6))
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        bar.columnconfigure(2, weight=1)
+        selectors = (
+            ("Densidad", self.v_density, DENSITIES),
+            ("Orientación", self.v_orientation, ORIENTATIONS),
+        )
+        for column, (label, variable, choices) in enumerate(selectors):
+            ttk.Label(bar, text=label, style="InspectorMeta.TLabel").grid(row=0, column=column, sticky="w")
+            control = self._summary_selector(
+                bar, variable, choices, style="Quick.TCombobox", width=max(map(len, choices)) + 1,
+            )
+            control.grid(row=1, column=column, sticky="w", padx=(0, 10))
+        self.quick_areas_button = ttk.Button(
+            bar, style="Quick.TButton", command=lambda: self._show_inspector("areas"),
+        )
+        self.quick_areas_button.grid(row=0, column=2, rowspan=2, sticky="e")
+
+    def _summary_selector(
+        self, parent: ttk.Frame, variable: tk.StringVar, choices: dict[str, str], **options,
+    ) -> ttk.Combobox:
+        control = ttk.Combobox(parent, textvariable=variable, values=list(choices), state="readonly", **options)
+        control.bind("<<ComboboxSelected>>", lambda _event: self._update_ui_summary())
+        return control
+
+    def _update_ui_summary(self) -> None:
+        count = len(self.selection)
+        self.quick_areas_button.configure(text=f"{count} {'área' if count == 1 else 'áreas'}")
+        if self._inspector_destination == "formato":
+            meta = f"{self.v_density.get()} · {self.v_orientation.get()}"
+        elif self._inspector_destination == "areas":
+            meta = f"{count} de {len(self.area_vars)} seleccionadas"
+        else:
+            saved = len(self.cfg.presets)
+            meta = f"{saved} preset guardado" if saved == 1 else f"{saved} presets guardados"
+        self._inspector_meta.configure(text=meta)
+
+    def _init_format_vars(self) -> None:
         self.v_font = tk.StringVar(value=resolve_font(self.fmt.font_family, self.fonts))
         self.v_size = tk.IntVar(value=self.fmt.font_size)
         self.v_title = tk.IntVar(value=self.fmt.title_size)
@@ -199,16 +310,35 @@ class App:
         self.v_thousands = tk.BooleanVar(value=self.fmt.thousands)
         self.v_extra = tk.StringVar(value=self.fmt.extra_header)
 
+        for variable in (
+            self.v_font,
+            self.v_size,
+            self.v_title,
+            self.v_density,
+            self.v_zebra,
+            self.v_fill,
+            self.v_cell_border,
+            self.v_table_border,
+            self.v_margin,
+            self.v_orientation,
+            self.v_wide,
+            self.v_rubro,
+            self.v_thousands,
+            self.v_extra,
+        ):
+            variable.trace_add("write", self._schedule)
+
+    def _build_format_inspector(self, inner: ttk.Frame) -> None:
         variable_widgets = [
             ttk.Combobox(inner, textvariable=self.v_font, values=self.fonts, state="readonly"),
             ttk.Spinbox(inner, from_=8, to=16, textvariable=self.v_size, width=6),
             ttk.Spinbox(inner, from_=8, to=24, textvariable=self.v_title, width=6),
-            ttk.Combobox(inner, textvariable=self.v_density, values=list(DENSITIES), state="readonly"),
+            self._summary_selector(inner, self.v_density, DENSITIES),
             ttk.Combobox(inner, textvariable=self.v_fill, values=list(FILLS), state="readonly"),
             ttk.Combobox(inner, textvariable=self.v_cell_border, values=list(BORDERS), state="readonly"),
             ttk.Combobox(inner, textvariable=self.v_table_border, values=list(BORDERS), state="readonly"),
             ttk.Combobox(inner, textvariable=self.v_margin, values=list(MARGINS), state="readonly"),
-            ttk.Combobox(inner, textvariable=self.v_orientation, values=list(ORIENTATIONS), state="readonly"),
+            self._summary_selector(inner, self.v_orientation, ORIENTATIONS),
             ttk.Entry(inner, textvariable=self.v_extra),
         ]
         checks = [
@@ -238,13 +368,8 @@ class App:
             check.grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
             row += 1
 
-        ttk.Separator(inner, orient="horizontal").grid(row=row, column=0, columnspan=2, sticky="ew", pady=(14, 6))
-        row += 1
-        ttk.Label(inner, text=f"Áreas ({len(self.report.areas())})", style="Section.TLabel").grid(
-            row=row, column=0, columnspan=2, sticky="w"
-        )
-        row += 1
-
+    def _build_areas_inspector(self, inner: ttk.Frame) -> None:
+        row = 0
         self.area_vars: dict[int, tk.BooleanVar] = {}
         for area, count in self.report.areas().items():
             variable = tk.BooleanVar(value=area in self.selection)
@@ -269,7 +394,9 @@ class App:
         )
         siempre.grid(row=row, column=1, sticky="ew", pady=(4, 2), padx=(4, 0))
         self._area_widgets.extend((todas, siempre))
-        row += 1
+
+    def _build_presets_inspector(self, inner: ttk.Frame) -> None:
+        row = 0
         ttk.Button(inner, text="Guardar como preset", style="Ghost.TButton", command=self._save_preset).grid(
             row=row, column=0, columnspan=2, sticky="ew", pady=(2, 2))
         row += 1
@@ -277,25 +404,6 @@ class App:
         self.preset_button.grid(row=row, column=0, sticky="ew", pady=(2, 2))
         ttk.Button(inner, text="Restablecer", style="Ghost.TButton", command=self._reset_format).grid(
             row=row, column=1, sticky="ew", pady=(2, 2), padx=(4, 0))
-        row += 1
-
-        for variable in (
-            self.v_font,
-            self.v_size,
-            self.v_title,
-            self.v_density,
-            self.v_zebra,
-            self.v_fill,
-            self.v_cell_border,
-            self.v_table_border,
-            self.v_margin,
-            self.v_orientation,
-            self.v_wide,
-            self.v_rubro,
-            self.v_thousands,
-            self.v_extra,
-        ):
-            variable.trace_add("write", self._schedule)
 
     def _field(self, parent: ttk.Frame, row: int, text: str, widget: tk.Widget) -> int:
         ttk.Label(parent, text=text, style="Sidebar.TLabel").grid(
@@ -304,9 +412,9 @@ class App:
         widget.grid(row=row + 1, column=0, columnspan=2, sticky="ew")
         return row + 2
 
-    def _build_notebook(self, body: ttk.Frame) -> None:
-        self.notebook = ttk.Notebook(body)
-        self.notebook.grid(row=0, column=1, sticky="nsew")
+    def _build_notebook(self, parent: ttk.Frame) -> None:
+        self.notebook = ttk.Notebook(parent)
+        self.notebook.grid(row=1, column=0, sticky="nsew")
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         self._rebuild_tabs()
 
@@ -402,6 +510,7 @@ class App:
         self.v_rubro.set(self.fmt.show_rubro)
         self.v_thousands.set(self.fmt.thousands)
         self.v_extra.set(self.fmt.extra_header)
+        self._update_ui_summary()
 
     # ------------------------------------------------------------------ áreas
 
@@ -425,6 +534,7 @@ class App:
         if self.selection and self.current_area not in self.selection:
             self.current_area = self.selection[0]
         self.summary.configure(text=status_text(self.report, self.selection))
+        self._update_ui_summary()
         self._update_batch_button()
         self._rebuild_tabs()
         self._schedule()
@@ -657,6 +767,7 @@ class App:
         self._sync_format()
         name = name.strip()
         self.cfg.presets[name] = Formato.from_dict(self.fmt.to_dict())
+        self._update_ui_summary()
         self._save_config()
         self._set_status(f"Preset «{name}» guardado")
 
