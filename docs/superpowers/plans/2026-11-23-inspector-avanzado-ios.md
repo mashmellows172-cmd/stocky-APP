@@ -19,6 +19,7 @@
 - Do not add or run automated test suites without a new explicit user request.
 - Verification is limited to module compilation/import, lint on touched files, source review, and manual visual/interaction checks.
 - The UI must remain usable from the keyboard with visible focus and must not communicate selection through color alone.
+- The delivered Windows application must run on the destination PC without Python, pip, administrator permissions or installing runtime packages.
 
 ## Review Focus
 
@@ -174,4 +175,39 @@
 - [ ] **Step 6: Record honest design status**
 
   Update the design document from `propuesto` to the actual implementation status and append only the manual/static validation that was performed, including remaining limits. Do not claim automated-suite coverage.
+
+---
+
+### Task 5: Produce and verify the no-install portable executable
+
+**Files:**
+- Modify: `herramientas/construir_exe.py`
+- Modify: `README.md`
+- Modify: `docs/superpowers/specs/2026-11-23-panel-ajustes-ios-design.md`
+- Generate: `dist/Stocky.exe`
+- Generate: `dist/LEEME Stocky.txt`
+
+**Interfaces:**
+- Consumes: approved UI at the final reviewed commit and runtime dependencies from `requirements.txt`.
+- Produces: a single-file 64-bit Windows executable that contains Python and all application libraries and writes user configuration only under `%APPDATA%\Stocky`.
+
+- [ ] **Step 1: Audit the existing PyInstaller recipe**
+
+  Confirm the entry point, icon, one-file/windowed flags, PDFium collection and pywin32 hidden imports. Add only collection/hidden-import directives required by actual runtime imports; do not add an installer, elevation manifest or machine-wide write location.
+
+- [ ] **Step 2: Make build prerequisites fail clearly**
+
+  Before invoking PyInstaller, detect missing build-only modules and raise a concise message that distinguishes the build machine from the destination machine. The destination instructions must state that Python, pip and administrator rights are not required.
+
+- [ ] **Step 3: Build in an isolated local environment**
+
+  Use a project-local or temporary virtual environment to install `requirements.txt` and the pinned PyInstaller from `requirements-dev.txt`, then run `python herramientas/construir_exe.py`. This setup is build-machine-only and must not be copied to the destination PC.
+
+- [ ] **Step 4: Verify the built artifact without installing anything**
+
+  Launch the freshly built `dist/Stocky.exe` with `C:\Users\victus\Downloads\stock 24-10.xlsx` and isolated `APPDATA`. Verify the window opens, the new inspector is present, the preview renders, and closing succeeds. Do not print or export.
+
+- [ ] **Step 5: Record artifact evidence**
+
+  Record the real file size, SHA-256 and build date only after the fresh executable was built and launched. Update README/spec/LEEME with the verified portable behavior and remaining limits; do not claim testing on a second physical PC unless it happened.
 

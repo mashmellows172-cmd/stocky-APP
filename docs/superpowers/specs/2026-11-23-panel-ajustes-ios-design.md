@@ -239,6 +239,20 @@ no duplica fuentes de verdad ni modifica `Formato`.
   ventana del usuario.
 - Cambiar el formato de presets o datos de usuario.
 
+## Entrega portable
+
+- La aplicación final se distribuye como `dist/Stocky.exe` de un solo archivo para
+  Windows de 64 bits.
+- El equipo destino no requiere Python, `pip`, Microsoft Excel, permisos de administrador
+  ni instalación de paquetes; las dependencias de ejecución quedan incluidas por
+  PyInstaller.
+- Las herramientas de construcción y sus dependencias se usan únicamente en el equipo de
+  desarrollo y no forman parte de los requisitos del equipo destino.
+- Stocky conserva la configuración del usuario en `%APPDATA%\Stocky\config.json` y no
+  escribe en ubicaciones que requieran elevación.
+- Tamaño, hash SHA-256 y fecha del ejecutable sólo se documentan después de una compilación
+  nueva y una apertura verificada del artefacto.
+
 ## Antiobjetivos
 
 - Que “parezca iOS” pero necesite más clics para seleccionar áreas o modificar el formato.
