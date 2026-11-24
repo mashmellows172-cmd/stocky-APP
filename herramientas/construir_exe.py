@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+from importlib.util import find_spec
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 PROJECT = Path(__file__).resolve().parents[1]
 ENTRY = PROJECT / "stocky" / "app.py"
@@ -15,24 +18,41 @@ EXE = DIST / "Stocky.exe"
 
 LEEME = """Stocky - versión portable
 
-1. Copiá Stocky.exe a la PC donde lo vas a usar.
-2. Arrastrá el reporte .xlsx o .csv sobre Stocky.exe para abrirlo.
-   También podés ejecutarlo desde una consola pasándole la ruta del reporte.
-3. No hace falta instalar Python ni Excel: el ejecutable ya los reemplaza.
+1. Copiá Stocky.exe a una carpeta de usuario en Windows 10/11 de 64 bits.
+2. Abrilo con doble clic y elegí un reporte .xlsx o .csv. También podés
+   arrastrar el reporte sobre Stocky.exe.
+3. Podés usarlo con una cuenta estándar, sin instalar Python, pip, Excel
+   ni bibliotecas adicionales.
 
 La vista previa, el PDF y la impresión son nativos. La configuración y los
 presets se guardan en %APPDATA%\\Stocky\\config.json.
 
-Si Windows muestra un aviso de SmartScreen por ser un programa nuevo sin
-firma, elegí "Más información" y después "Ejecutar de todas formas".
+Stocky usa la carpeta temporal del usuario para abrir y previsualizar reportes.
+El ejecutable carece de firma digital. En equipos administrados, la política
+de Windows puede limitar la ejecución de aplicaciones portables.
 """
 
 
 def construir_exe() -> Path:
+    if sys.platform != "win32" or sys.maxsize <= 2**32:
+        raise SystemExit("Para compilar Stocky.exe usá Windows y Python de 64 bits.")
+    if find_spec("PyInstaller") is None:
+        raise SystemExit(
+            "Falta PyInstaller en el Python de compilación. Instalá la versión "
+            "de requirements-dev.txt en el entorno de desarrollo. "
+            "La PC de destino sólo necesita Stocky.exe."
+        )
     if not ENTRY.exists():
         raise FileNotFoundError(f"No existe el punto de entrada: {ENTRY}")
     if not ICON.exists():
         raise FileNotFoundError(f"No existe el icono: {ICON}")
+    # win32ui.pyd importa MFC; el hook de pywin32 no recoge la copia del sistema.
+    mfc = Path(os.environ["SystemRoot"]) / "System32" / "mfc140u.dll"
+    if not mfc.is_file():
+        raise SystemExit(
+            "Falta mfc140u.dll del runtime Visual C++ x64 en la PC de compilación. "
+            "Stocky incluye esta biblioteca para la PC de destino."
+        )
 
     comando = [
         sys.executable,
@@ -46,10 +66,16 @@ def construir_exe() -> Path:
         "Stocky",
         "--icon",
         str(ICON),
+        "--add-data",
+        f"{ICON}:assets",
+        "--add-data",
+        f"{PROJECT / 'assets' / 'stocky.png'}:assets",
+        "--paths",
+        str(PROJECT),
+        "--add-binary",
+        f"{mfc}:.",
         "--distpath",
         str(DIST),
-        "--workpath",
-        str(BUILD),
         "--specpath",
         str(BUILD),
         "--hidden-import",
@@ -58,10 +84,11 @@ def construir_exe() -> Path:
         "win32timezone",
         "--collect-all",
         "pypdfium2",
-        str(ENTRY),
     ]
     print("Construyendo Stocky.exe...")
-    subprocess.run(comando, cwd=PROJECT, check=True)
+    # OneDrive puede marcar como de sólo lectura las carpetas intermedias antiguas.
+    with TemporaryDirectory(prefix="stocky-build-") as work:
+        subprocess.run([*comando, "--workpath", work, str(ENTRY)], cwd=PROJECT, check=True)
 
     if not EXE.exists():
         raise FileNotFoundError(f"PyInstaller no generó el ejecutable: {EXE}")

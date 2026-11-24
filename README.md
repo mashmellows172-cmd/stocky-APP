@@ -25,13 +25,25 @@ nativa.
 Los PDFs y Excel se guardan en la carpeta `Stock AAAA-MM-DD` junto al reporte.
 La configuración y los presets viven en `%APPDATA%\Stocky\config.json`.
 
-## Requisitos
+## Usar Stocky en otra PC
 
-- Windows 10/11 de 64 bits.
-- Para el `.exe`: nada más. Para desarrollo: Python 3.12 o superior (probado en
-  3.14) y las dependencias de `requirements.txt`.
+Copiá **sólo `dist/Stocky.exe`** a una carpeta de usuario en Windows 10/11 de
+64 bits. Abrilo con doble clic para elegir un reporte, o arrastrá el archivo
+`.xlsx` o `.csv` sobre el ejecutable. Funciona con una cuenta estándar, sin
+instalar Python, pip, Excel ni paquetes adicionales.
+
+Stocky incluye el intérprete y las bibliotecas de la aplicación. Al abrirlo usa
+la carpeta temporal del usuario. Para guardar un PDF o Excel se necesita permiso
+de escritura junto al reporte. El ejecutable carece de firma digital y la
+política de un equipo administrado puede limitar su ejecución.
+
+La compilación del 24 de noviembre de 2026 abrió el reporte real y mostró el
+inspector y la vista previa en Windows 11 sin elevación. La prueba se hizo en
+la PC de desarrollo. [Tamaño, SHA-256 y alcance de la verificación](docs/superpowers/specs/2026-11-23-panel-ajustes-ios-design.md#verificación-del-ejecutable--2026-11-24).
 
 ## Desarrollo
+
+Para trabajar con el código se necesita Python 3.12 o superior (probado en 3.14).
 
 ```powershell
 python -m pip install -r requirements.txt -r requirements-dev.txt
@@ -61,14 +73,21 @@ python stocky/app.py
 
 ## Construir el ejecutable
 
+La PC de desarrollo necesita Python de 64 bits y el runtime de Visual C++ x64
+con `mfc140u.dll`, que el script incluye en el ejecutable para que pywin32
+funcione también en el destino. Desde la raíz del proyecto:
+
 ```powershell
-python herramientas/construir_acceso.py   # ícono + Stocky.lnk
-python herramientas/construir_exe.py      # dist/Stocky.exe + LEEME
+$entorno = Join-Path $env:TEMP ("stocky-build-" + [guid]::NewGuid())
+python -m venv $entorno
+$pythonStocky = Join-Path $entorno "Scripts\python.exe"
+$pyinstaller = Get-Content requirements-dev.txt | Where-Object { $_ -match '^pyinstaller==' }
+& $pythonStocky -m pip install -r requirements.txt $pyinstaller
+& $pythonStocky herramientas/construir_exe.py
 ```
 
-`dist/Stocky.exe` es portable de un solo archivo. Windows puede mostrar
-SmartScreen por no estar firmado; se abre con «Más información → Ejecutar de
-todas formas».
+El script genera `dist/Stocky.exe` y `dist/LEEME Stocky.txt`. Podés entregar
+el LEEME como guía. El acceso directo de desarrollo es opcional.
 
 ## Notas
 

@@ -310,6 +310,24 @@ No se ejecutarán ni ampliarán suites automáticas salvo autorización explíci
   deshabilitados y DPI adicional. No se ejecutaron
   suites automáticas ni acciones de impresión o exportación.
 
+### Verificación del ejecutable — 2026-11-24
+
+- **Archivo:** `dist/Stocky.exe`, 32.834.166 bytes. SHA-256:
+  `a38dc38f382f3e09b190a1fbfe0779f48e11c37ac208a19d5e3497b9bffc0406`.
+- Se compiló en Windows 11 x64 con Python 3.14.5 y PyInstaller 6.22.3 en un
+  entorno virtual temporal. Se verificó en el proceso que Python, Tcl, PDFium,
+  Visual C++ y la biblioteca MFC usada por pywin32 se cargaron desde la propia
+  distribución extraída en la carpeta temporal.
+- Se abrió `stock 24-10.xlsx` directamente con el ejecutable, desde una carpeta
+  de trabajo temporal y con un proceso sin elevación. Sólo los directorios de
+  Windows estaban en `PATH`. `APPDATA`, `TEMP` y `TMP` apuntaron a carpetas de prueba.
+- La ventana mostró 32.399 ítems, seis áreas seleccionadas, el inspector Formato y la vista
+  previa del área 08 con tabla y códigos de barras. El cierre desde la ventana
+  devolvió código 0. La configuración quedó en `%APPDATA%\Stocky\config.json`
+  y la carpeta temporal de ejecución quedó vacía.
+- La comprobación se realizó en el equipo de desarrollo. Quedan sin comprobar
+  otro PC físico, las políticas corporativas del destino, impresión y exportación.
+
 ## Decisiones del constructor que no cambian el diseño
 
 - Nombres exactos de helpers privados dentro de `App`.
