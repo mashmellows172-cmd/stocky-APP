@@ -15,6 +15,10 @@ nativa.
   páginas visibles.
 - Ajusta fuente, tamaño, densidad, colores, bordes, márgenes, orientación,
   columnas y encabezado extra, con presets guardables.
+- Inspector plegable con accesos a **Formato**, **Áreas** y **Presets**,
+  búsqueda de áreas y controles rápidos de densidad y orientación.
+- Códigos de barras **EAN-13** escaneables en la vista previa, los PDF y la
+  impresión cuando el código del artículo es válido. Se pueden desactivar por área.
 - **Abrir PDF**: abre el PDF temporal del área activa.
 - **Guardar Excel**: guarda el `.xlsx` del área activa junto al reporte.
 - **Imprimir**: abre el diálogo de Windows (impresora, copias, rango de páginas,
@@ -27,8 +31,8 @@ La configuración y los presets viven en `%APPDATA%\Stocky\config.json`.
 
 ## Usar Stocky en otra PC
 
-Copiá **sólo `dist/Stocky.exe`** a una carpeta de usuario en Windows 10/11 de
-64 bits. Abrilo con doble clic para elegir un reporte, o arrastrá el archivo
+Copiá **sólo `dist/Stocky.exe`** a una carpeta de usuario en Windows 10/11
+x64. Abrilo con doble clic para elegir un reporte, o arrastrá el archivo
 `.xlsx` o `.csv` sobre el ejecutable. Funciona con una cuenta estándar, sin
 instalar Python, pip, Excel ni paquetes adicionales.
 
@@ -37,9 +41,10 @@ la carpeta temporal del usuario. Para guardar un PDF o Excel se necesita permiso
 de escritura junto al reporte. El ejecutable carece de firma digital y la
 política de un equipo administrado puede limitar su ejecución.
 
-La compilación del 24 de noviembre de 2026 abrió el reporte real y mostró el
-inspector y la vista previa en Windows 11 sin elevación. La prueba se hizo en
-la PC de desarrollo. [Tamaño, SHA-256 y alcance de la verificación](docs/superpowers/specs/2026-11-23-panel-ajustes-ios-design.md#verificación-del-ejecutable--2026-11-24).
+El ejecutable del **24 de noviembre de 2026** pesa **32.836.391 bytes**. Su SHA-256 es
+`f91d79f6ed614ce927069eb22267a2b0044a5e8a04e884a42fa4737d5b73acae`.
+En la PC de desarrollo con Windows 11 x64 abrió el reporte, mostró el inspector y
+la vista previa, y cerró sin elevación. [Alcance de la verificación](docs/superpowers/specs/2026-11-23-panel-ajustes-ios-design.md#verificación-del-ejecutable--2026-11-24).
 
 ## Desarrollo
 
@@ -73,7 +78,7 @@ python stocky/app.py
 
 ## Construir el ejecutable
 
-La PC de desarrollo necesita Python de 64 bits y el runtime de Visual C++ x64
+La PC de desarrollo necesita Python para Windows x64 (`win-amd64`) y el runtime de Visual C++ x64
 con `mfc140u.dll`, que el script incluye en el ejecutable para que pywin32
 funcione también en el destino. Desde la raíz del proyecto:
 

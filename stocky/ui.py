@@ -184,10 +184,9 @@ class App:
         shell = ttk.Frame(body)
         shell.grid(row=0, column=0, sticky="nsw", padx=(0, 12))
         shell.rowconfigure(0, weight=1)
-        rail = ttk.Frame(shell, style="Rail.TFrame", width=92, padding=(4, 8))
-        rail.grid(row=0, column=0, sticky="ns")
-        rail.grid_propagate(False)
-        rail.columnconfigure(0, weight=1)
+        shell.columnconfigure(0, minsize=92)
+        rail = ttk.Frame(shell, style="Rail.TFrame", padding=(4, 8))
+        rail.grid(row=0, column=0, sticky="nsew")
         self._rail_buttons: dict[str, ttk.Button] = {}
         self._rail_icons: dict[tuple[str, bool], tk.PhotoImage] = {}
         for key, strokes in RAIL_ICON_STROKES.items():
@@ -198,11 +197,14 @@ class App:
                 self._rail_icons[key, active] = icon
         for row, (key, label) in enumerate(INSPECTOR_DESTINATIONS.items()):
             button = ttk.Button(
-                rail, text=label, image=self._rail_icons[key, False], compound="top", style="Rail.TButton",
+                rail, text=label, image=self._rail_icons[key, False], compound="top", style="RailActive.TButton",
                 command=lambda destination=key: self._show_inspector(destination),
             )
             button.grid(row=row, column=0, sticky="ew", pady=(0, 4))
             self._rail_buttons[key] = button
+        # Reservar el ancho en negrita mantiene el rail estable al cambiar de destino.
+        rail_min = max(button.winfo_reqwidth() for button in self._rail_buttons.values())
+        rail.columnconfigure(0, weight=1, minsize=rail_min)
 
         self._inspector_collapsed = False
         self._inspector_destination = "formato"
@@ -224,14 +226,15 @@ class App:
         self._inspector_meta = ttk.Label(header, style="InspectorMeta.TLabel")
         self._inspector_meta.grid(row=1, column=0, columnspan=2, sticky="w", pady=(2, 0))
 
-        self._area_toolbar = ttk.Frame(inspector, style="Inspector.TFrame", padding=(12, 4, 12, 6))
+        inset = 12
+        self._area_toolbar = ttk.Frame(inspector, style="Inspector.TFrame", padding=(inset, 4, inset, 6))
         self._area_toolbar.grid(row=1, column=0, columnspan=2, sticky="ew")
         self._inspector_canvas = canvas = tk.Canvas(inspector, bg=COLORS["panel"], highlightthickness=0)
         canvas.grid(row=2, column=0, sticky="nsew")
         scroll = ttk.Scrollbar(inspector, orient="vertical", command=canvas.yview)
         scroll.grid(row=2, column=1, sticky="ns")
         canvas.configure(yscrollcommand=scroll.set)
-        self._inspector_content = content = ttk.Frame(canvas, style="Inspector.TFrame", padding=(12, 4, 12, 12))
+        self._inspector_content = content = ttk.Frame(canvas, style="Inspector.TFrame", padding=(inset, 4, inset, 12))
         content.columnconfigure(0, weight=1)
         window = canvas.create_window((0, 0), window=content, anchor="nw")
         content.bind("<Configure>", lambda _event: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -249,6 +252,13 @@ class App:
             panel.columnconfigure(0, weight=1)
             build(panel)
             self._inspector_panels[key] = panel
+
+        def fit_inspector() -> None:
+            # Al terminar el grid, Tk ya midió las fuentes, los bordes y el relleno.
+            presets_width = self._inspector_panels["presets"].winfo_reqwidth() + 2 * inset + scroll.winfo_reqwidth()
+            inspector.configure(width=max(264, self._area_toolbar.winfo_reqwidth(), presets_width))
+
+        inspector.after_idle(fit_inspector)
 
     def _reveal_inspector_focus(self, event: tk.Event) -> None:
         widget = event.widget
@@ -295,23 +305,46 @@ class App:
             self._inspector_frame.grid()
 
     def _build_quickbar(self, parent: ttk.Frame) -> None:
-        bar = ttk.Frame(parent, style="Quickbar.TFrame", padding=(10, 6))
+        gap = 10
+        bar = ttk.Frame(parent, style="Quickbar.TFrame", padding=(gap, 6))
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         bar.columnconfigure(2, weight=1)
         selectors = (
             ("Densidad", self.v_density, DENSITIES),
             ("Orientación", self.v_orientation, ORIENTATIONS),
         )
+        selectors_width = 2 * gap
         for column, (label, variable, choices) in enumerate(selectors):
             ttk.Label(bar, text=label, style="InspectorMeta.TLabel").grid(row=0, column=column, sticky="w")
             control = self._summary_selector(
                 bar, variable, choices, style="Quick.TCombobox", width=max(map(len, choices)) + 1,
             )
-            control.grid(row=1, column=column, sticky="w", padx=(0, 10))
+            control.grid(row=1, column=column, sticky="w", padx=(0, gap))
+            selectors_width += control.winfo_reqwidth() + gap
         self.quick_areas_button = ttk.Button(
-            bar, style="Quick.TButton", command=lambda: self._show_inspector("areas"),
+            bar, text=f"{len(self.area_vars)} áreas", style="Quick.TButton",
+            command=lambda: self._show_inspector("areas"),
         )
         self.quick_areas_button.grid(row=0, column=2, rowspan=2, sticky="e")
+        for sequence in ("<space>", "<Return>", "<<Invoke>>"):
+            self.quick_areas_button.bind(sequence, self._open_area_search)
+
+        one_row_width = selectors_width + self.quick_areas_button.winfo_reqwidth()
+
+        def fit_shortcut(event: tk.Event) -> None:
+            if event.width < one_row_width:
+                self.quick_areas_button.grid_configure(row=2, column=0, columnspan=3, rowspan=1, pady=(4, 0))
+            else:
+                self.quick_areas_button.grid_configure(row=0, column=2, columnspan=1, rowspan=2, pady=0)
+
+        bar.bind("<Configure>", fit_shortcut)
+
+    def _open_area_search(self, event: tk.Event) -> str:
+        if event.widget.instate(["!disabled"]):
+            event.widget.invoke()
+            if self._area_search.instate(["!disabled"]):
+                self._area_search.focus_set()
+        return "break"
 
     def _summary_selector(
         self, parent: ttk.Frame, variable: tk.StringVar, choices: dict[str, str], **options,
@@ -431,9 +464,9 @@ class App:
             row=0, column=0, columnspan=2, sticky="w",
         )
         self.v_area_filter = tk.StringVar()
-        search = ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry")
-        search.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6))
-        self._area_widgets.append(search)
+        self._area_search = ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry")
+        self._area_search.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6))
+        self._area_widgets.append(self._area_search)
         for column, (label, action) in enumerate((("Todas", self._select_all), ("Las de siempre", self._select_default))):
             button = ttk.Button(toolbar, text=label, style="Quick.TButton", command=action)
             button.grid(row=2, column=column, sticky="ew", padx=(4 if column else 0, 0))
@@ -529,27 +562,35 @@ class App:
         self._rebuild_tabs()
 
     def _build_bottom(self) -> None:
-        bottom = ttk.Frame(self.root, style="Bottom.TFrame", padding=(16, 10))
+        inset, gap = 16, 8
+        bottom = ttk.Frame(self.root, style="Bottom.TFrame", padding=(inset, 10))
         bottom.grid(row=2, column=0, sticky="ew")
         bottom.columnconfigure(0, weight=1)
         self.status_render = ttk.Label(bottom, text="Listo", style="Bottom.TLabel")
         self.status_render.grid(row=0, column=0, sticky="w")
         self.open_button = ttk.Button(bottom, text="Abrir PDF", style="Ghost.TButton", command=self._open_pdf)
-        self.open_button.grid(row=0, column=1, padx=(8, 0))
         self.excel_button = ttk.Button(
             bottom, text="Guardar Excel", style="Ghost.TButton", command=self._save_excel
         )
-        self.excel_button.grid(row=0, column=2, padx=(8, 0))
         self.print_button = ttk.Button(bottom, text="Imprimir", style="Ghost.TButton", command=self._print)
-        self.print_button.grid(row=0, column=3, padx=(8, 0))
         self.batch_print_button = ttk.Button(
             bottom, text="Imprimir seleccionadas", style="Ghost.TButton", command=self._print_batch
         )
-        self.batch_print_button.grid(row=0, column=4, padx=(8, 0))
         self.generate_button = ttk.Button(
             bottom, text="Generar todos", style="Accent.TButton", command=self._generate_all
         )
-        self.generate_button.grid(row=0, column=5, padx=(8, 0))
+        actions = (self.open_button, self.excel_button, self.print_button, self.batch_print_button, self.generate_button)
+        for column, button in enumerate(actions, start=1):
+            button.grid(row=0, column=column, padx=(gap, 0))
+
+        one_row_width = 2 * inset + sum(button.winfo_reqwidth() + gap for button in actions)
+
+        def fit_actions(event: tk.Event) -> None:
+            row, column = (1, 2) if event.width < one_row_width else (0, 4)
+            for offset, button in enumerate((self.batch_print_button, self.generate_button)):
+                button.grid_configure(row=row, column=column + offset, pady=(4, 0) if row else 0)
+
+        bottom.bind("<Configure>", fit_actions)
 
     def _set_actions_enabled(self, enabled: bool, include_generate: bool = True) -> None:
         state = ["!disabled"] if enabled else ["disabled"]

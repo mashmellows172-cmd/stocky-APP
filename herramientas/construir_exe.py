@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import sysconfig
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,7 +19,7 @@ EXE = DIST / "Stocky.exe"
 
 LEEME = """Stocky - versión portable
 
-1. Copiá Stocky.exe a una carpeta de usuario en Windows 10/11 de 64 bits.
+1. Copiá Stocky.exe a una carpeta de usuario en Windows 10/11 x64.
 2. Abrilo con doble clic y elegí un reporte .xlsx o .csv. También podés
    arrastrar el reporte sobre Stocky.exe.
 3. Podés usarlo con una cuenta estándar, sin instalar Python, pip, Excel
@@ -34,8 +35,11 @@ de Windows puede limitar la ejecución de aplicaciones portables.
 
 
 def construir_exe() -> Path:
-    if sys.platform != "win32" or sys.maxsize <= 2**32:
-        raise SystemExit("Para compilar Stocky.exe usá Windows y Python de 64 bits.")
+    if sysconfig.get_platform() != "win-amd64":
+        raise SystemExit(
+            "La PC de compilación necesita Python x64 para Windows (win-amd64). "
+            "La PC de destino sólo necesita Stocky.exe."
+        )
     if find_spec("PyInstaller") is None:
         raise SystemExit(
             "Falta PyInstaller en el Python de compilación. Instalá la versión "

@@ -82,16 +82,18 @@ capacidad de liberar espacio para la vista previa. Los cambios siguen concentrad
 
 ## Arquitectura lateral
 
-El lateral abierto ocupa aproximadamente 350 px y se divide en dos columnas estables:
+Con escala de Windows al 100 %, el lateral abierto ocupa aproximadamente 350 px
+y se divide en dos columnas estables. Los anchos crecen cuando la fuente de Tk
+necesita más espacio.
 
-1. **Rail de navegación, 88–96 px**
+1. **Rail de navegación, 92 px como mínimo**
    - Tres destinos con icono simple y texto: `Formato`, `Áreas` y `Presets`.
    - La selección se comunica con fondo azul suave, icono azul y texto; nunca sólo por
      color.
    - El rail permanece visible cuando el inspector se pliega, de modo que la navegación
      nunca desaparece.
 
-2. **Inspector contextual, 250–270 px**
+2. **Inspector contextual, 264 px como mínimo**
    - Cabecera con título del destino activo, resumen breve y botón de plegado.
    - Contenido intercambiable con scroll propio sólo cuando sea necesario.
    - Cambiar de destino sustituye el contenido, no abre ventanas ni altera la vista
@@ -191,8 +193,9 @@ no duplica fuentes de verdad ni modifica `Formato`.
   por área conservan el comportamiento actual.
 - La barra inferior mantiene `Abrir PDF`, `Guardar Excel`, `Imprimir`, `Imprimir
   seleccionadas` y `Generar todos` con la misma semántica.
-- El rail tiene ancho fijo; el inspector usa un ancho cómodo y la vista previa conserva el
-  peso expansivo de la ventana.
+- El rail reserva el ancho necesario para la etiqueta activa en negrita. El inspector
+  reserva el ancho que solicitan las acciones de Áreas y Presets. La vista previa usa
+  el espacio restante.
 - En ventanas estrechas no se pliega automáticamente el inspector: el usuario controla
   explícitamente ese estado y se respeta el tamaño mínimo de la aplicación.
 
@@ -242,7 +245,7 @@ no duplica fuentes de verdad ni modifica `Formato`.
 ## Entrega portable
 
 - La aplicación final se distribuye como `dist/Stocky.exe` de un solo archivo para
-  Windows de 64 bits.
+  Windows x64.
 - El equipo destino no requiere Python, `pip`, Microsoft Excel, permisos de administrador
   ni instalación de paquetes; las dependencias de ejecución quedan incluidas por
   PyInstaller.
@@ -306,23 +309,48 @@ No se ejecutarán ni ampliarán suites automáticas salvo autorización explíci
   perfil aislado volvió la densidad a Normal sin cambiar la selección.
 - El foco de teclado alcanzaba un grupo parcialmente oculto; se añadió desplazamiento
   al enfocar y se observó `Página` completamente visible al avanzar con Tab.
-- Pendientes: tamaños de cliente exactos, recorrido completo por teclado, estados
-  deshabilitados y DPI adicional. No se ejecutaron
-  suites automáticas ni acciones de impresión o exportación.
+- Al cierre de esta primera revisión quedaban pendientes las medidas exactas de
+  cliente, otras escalas, el recorrido completo por teclado y los estados deshabilitados.
+
+### Escala y búsqueda con teclado — 2026-11-24
+
+Se abrió Stocky desde el código con el reporte real, un perfil temporal por escala
+y `tk scaling` fijado antes de construir la interfaz. Se midieron áreas cliente
+de 940 × 600 y 1180 × 760 px. Los anchos de los controles coincidieron en ambos tamaños.
+
+| Escala de Tk | Navegación | Inspector | Formato activo | Todas | Las de siempre |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 % (96 ppp) | 92 px | 264 px | 84 px | 90 px | 146 px |
+| 200 % (192 ppp) | 136 px | 353 px | 128 px | 106 px | 219 px |
+
+Al 200 %, Tk solicitó 128, 103 y 216 px, respectivamente, para las tres etiquetas
+con sus bordes y relleno. Las capturas muestran las acciones de Áreas completas
+y contiguas. En el cliente mínimo, el acceso rápido y las dos últimas acciones
+del pie usaron una segunda fila. En la ventana amplia conservaron una fila.
+
+Con el foco en `6 áreas`, Espacio abrió el inspector plegado y permitió escribir
+`09` directamente. Quedó visible el área 09. Intro desde Presets también enfocó
+la búsqueda. Un clic abrió Áreas y conservó el foco en el botón. La simulación se
+limitó a los procesos de Tk. Quedan pendientes otros monitores físicos, el recorrido
+completo de tabulación y la apariencia de los controles deshabilitados.
+
+`py_compile` sobre los módulos de UI, tema y construcción, y `git diff --check`
+terminaron con código 0. El intento de lint terminó con código 1 por falta de Ruff
+en el entorno temporal.
 
 ### Verificación del ejecutable — 2026-11-24
 
-- **Archivo:** `dist/Stocky.exe`, 32.834.166 bytes. SHA-256:
-  `a38dc38f382f3e09b190a1fbfe0779f48e11c37ac208a19d5e3497b9bffc0406`.
+- El archivo verificado `dist/Stocky.exe` pesa 32.836.391 bytes. Su SHA-256 es
+  `f91d79f6ed614ce927069eb22267a2b0044a5e8a04e884a42fa4737d5b73acae`.
 - Se compiló en Windows 11 x64 con Python 3.14.5 y PyInstaller 6.22.3 en un
-  entorno virtual temporal. Se verificó en el proceso que Python, Tcl, PDFium,
-  Visual C++ y la biblioteca MFC usada por pywin32 se cargaron desde la propia
-  distribución extraída en la carpeta temporal.
+  entorno virtual temporal. El PE gráfico es x64 (`0x8664`), con manifiesto
+  `asInvoker`. El proceso cargó Python, Tcl/Tk, PDFium, MFC y las dos bibliotecas
+  VCRUNTIME desde el paquete extraído en la carpeta temporal.
 - Se abrió `stock 24-10.xlsx` directamente con el ejecutable, desde una carpeta
   de trabajo temporal y con un proceso sin elevación. Sólo los directorios de
   Windows estaban en `PATH`. `APPDATA`, `TEMP` y `TMP` apuntaron a carpetas de prueba.
 - La ventana mostró 32.399 ítems, seis áreas seleccionadas, el inspector Formato y la vista
-  previa del área 08 con tabla y códigos de barras. El cierre desde la ventana
+  previa del área 08 con tabla y códigos de barras. El pie indicó tres páginas. El cierre de la ventana
   devolvió código 0. La configuración quedó en `%APPDATA%\Stocky\config.json`
   y la carpeta temporal de ejecución quedó vacía.
 - La comprobación se realizó en el equipo de desarrollo. Quedan sin comprobar
