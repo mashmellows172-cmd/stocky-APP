@@ -97,6 +97,8 @@ class Config:
     copies_by_area: dict[int, int] = field(default_factory=dict)
     barcode_by_area: dict[int, bool] = field(default_factory=dict)
     last_printer: str = ""
+    mail_sender: str = ""
+    mail_bryan: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -107,6 +109,8 @@ class Config:
             "copies_by_area": {str(area): copies for area, copies in self.copies_by_area.items()},
             "barcode_by_area": {str(area): value for area, value in self.barcode_by_area.items()},
             "last_printer": self.last_printer,
+            "mail_sender": self.mail_sender,
+            "mail_bryan": self.mail_bryan,
         }
 
     @classmethod
@@ -123,6 +127,7 @@ class Config:
         last_areas = [a for a in areas if isinstance(a, int)] if isinstance(areas, list) else []
         folder = data.get("last_folder")
         printer = data.get("last_printer")
+        sender, bryan = data.get("mail_sender"), data.get("mail_bryan")
         return cls(
             last_format=Formato.from_dict(data.get("last_format") or {}),
             presets=presets,
@@ -131,6 +136,8 @@ class Config:
             copies_by_area=_area_ints(data.get("copies_by_area"), 1, 99),
             barcode_by_area=_area_bools(data.get("barcode_by_area")),
             last_printer=printer if isinstance(printer, str) else "",
+            mail_sender=sender if isinstance(sender, str) else "",
+            mail_bryan=bryan if isinstance(bryan, str) else "",
         )
 
 

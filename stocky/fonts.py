@@ -20,6 +20,15 @@ _FAMILIES: dict[str, tuple[str, str]] = {
 _DEFAULT = "segoe ui"
 
 
+def available_pdf_fonts() -> list[str]:
+    """Ofrece solo familias con ambos archivos que el PDF usa realmente."""
+    return sorted(
+        "Segoe UI" if family == _DEFAULT else family.title()
+        for family, pair in _FAMILIES.items()
+        if all((FONT_DIR / filename).is_file() for filename in pair)
+    )
+
+
 @lru_cache(maxsize=16)
 def font_files(family: str) -> tuple[Path, Path]:
     """Devuelve ``(regular, bold)`` para la familia; desconocida usa Segoe UI."""

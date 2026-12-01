@@ -122,11 +122,13 @@ class _Writer:
         doc, pdf = self.doc, self.pdf
         y = doc.margin + doc.title_h + doc.meta_h + 1.0
         w = doc.page_width - 2 * doc.margin
-        fill = HEADER_FILLS.get(doc.fmt.header_fill) or (242, 242, 247)
-        pdf.set_fill_color(*fill)
+        fill = HEADER_FILLS.get(doc.fmt.header_fill)
+        if fill is not None:
+            pdf.set_fill_color(*fill)
         pdf.set_draw_color(*BORDER_COLOR)
         pdf.set_line_width(0.25)
-        pdf.rect(doc.margin, y, w, doc.header_h, style="FD", round_corners=True, corner_radius=1.8)
+        pdf.rect(doc.margin, y, w, doc.header_h, style="FD" if fill else "D",
+                 round_corners=True, corner_radius=1.8)
 
         self._set_font("B", max(7.0, doc.body_size * 0.9))
         self._set_text_color((110, 110, 115))
@@ -268,7 +270,11 @@ class _Writer:
             return
         pdf.set_draw_color(*BORDER_COLOR)
         pdf.set_line_width(BORDER_WIDTHS.get(style, 0.2))
+        if style == "punteado":
+            pdf.set_dash_pattern(dash=0.8, gap=0.6)
         pdf.rect(doc.margin, top, w, h, style="D", round_corners=True, corner_radius=2.0)
+        if style == "punteado":
+            pdf.set_dash_pattern()
 
     def _footer(self, page_number: int) -> None:
         doc, pdf = self.doc, self.pdf

@@ -41,4 +41,7 @@ def status_text(report: StockReport, selection: list[int]) -> str:
 
 
 def resolve_font(family: str, available: list[str]) -> str:
-    return family if family in available else "Segoe UI"
+    return next(
+        (name for name in available if name.casefold() == family.casefold()),
+        "Segoe UI" if "Segoe UI" in available or not available else available[0],
+    )

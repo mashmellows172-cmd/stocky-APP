@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import queue
 import shutil
+import sys
 import tempfile
+import threading
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import font as tkfont
 from tkinter import messagebox, simpledialog, ttk
 
 from .areas import area_name, file_stem, header_label
 from .export import output_dir, write_area_xlsx
+from .fonts import available_pdf_fonts
 from .jobs import JobRunner
 from .layout import build_document
 from .models import StockReport
@@ -24,6 +28,7 @@ from .print_batch import BatchWindow, barcode_for
 from .printing import PrintError, ask_print_settings, print_pdf
 from .theme import COLORS, apply as apply_theme
 from .tempfiles import cleanup_stale
+from . import updater
 from .ui_state import DEFAULT_AREAS, _miles, initial_selection, resolve_font, status_text
 
 DENSITIES = {"Compacta": "compacta", "Normal": "normal", "Amplia": "amplia"}
@@ -95,6 +100,7 @@ class App:
         self._status_seq = 0
         self._last_status: tuple[str, bool] = ("Listo", False)
         self._job_seq: dict[int, int] = {}
+        self._open_pdf_request: tuple[int, str] | None = None
         self._area_widgets: list[tk.Widget] = []
         self._seq = 0
         self._rebuilding_tabs = False
@@ -106,13 +112,18 @@ class App:
         self._batch_errors: list[str] = []
         self._batch_folder = output_dir(report, self.source)
         self._batch_window: BatchWindow | None = None
+        self._update_release: updater.Release | None = None
+        self._update_stage: tuple[Path, str] | None = None
+        self._update_downloading = False
 
         self._configure_window()
-        self.fonts = sorted(set(tkfont.families(root)))
+        self.fonts = available_pdf_fonts()
         apply_theme(root)
         self._init_format_vars()
         self._build()
         self._update_batch_button()
+        if getattr(sys, "frozen", False):
+            self._check_update()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule()
 
@@ -179,6 +190,72 @@ class App:
         ttk.Button(top, text="Abrir carpeta", style="Ghost.TButton", command=self._open_folder).grid(
             row=0, column=1, rowspan=2, sticky="e"
         )
+        if getattr(sys, "frozen", False):
+            self._update_button = ttk.Button(
+                top, text="Buscar actualizaciones", style="Ghost.TButton", command=self._check_update,
+            )
+            self._update_button.grid(row=0, column=2, rowspan=2, sticky="e", padx=(8, 0))
+
+    def _update_in_background(self, work, done) -> None:
+        results = queue.SimpleQueue()
+
+        def worker() -> None:
+            try:
+                results.put(work())
+            except Exception as error:
+                results.put(error)
+
+        def poll() -> None:
+            try:
+                result = results.get_nowait()
+            except queue.Empty:
+                self.root.after(100, poll)
+                return
+            done(result)
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(100, poll)
+
+    def _check_update(self) -> None:
+        self._update_button.configure(text="Buscando…", state="disabled")
+
+        def done(result) -> None:
+            if isinstance(result, updater.Release):
+                self._update_release = result
+                self._update_button.configure(
+                    text=f"Actualizar al cerrar · {result.tag}", command=self._download_update, state="normal",
+                )
+            else:
+                self._update_button.configure(
+                    text="Reintentar actualización" if isinstance(result, Exception) else f"Stocky {updater.VERSION}",
+                    state="normal",
+                )
+
+        self._update_in_background(updater.check_release, done)
+
+    def _download_update(self) -> None:
+        release = self._update_release
+        if release is None or self._update_downloading:
+            return
+        target = Path(sys.executable).resolve()
+        self._update_downloading = True
+        self._update_button.configure(text="Descargando…", state="disabled")
+
+        def work() -> tuple[Path, str]:
+            with target.open("rb") as stream:
+                running_hash = hashlib.file_digest(stream, "sha256").hexdigest()
+            return updater.download_release(release, target), running_hash
+
+        def done(result) -> None:
+            self._update_downloading = False
+            if isinstance(result, Exception):
+                self._update_button.configure(text="Reintentar descarga", state="normal")
+                messagebox.showwarning("Actualizar Stocky", str(result), parent=self.root)
+            else:
+                self._update_stage = result
+                self._update_button.configure(text="Lista para aplicar al cerrar")
+
+        self._update_in_background(work, done)
 
     def _build_sidebar(self, body: ttk.Frame) -> None:
         shell = ttk.Frame(body)
@@ -366,7 +443,9 @@ class App:
         self._inspector_meta.configure(text=meta)
 
     def _init_format_vars(self) -> None:
-        self.v_font = tk.StringVar(value=resolve_font(self.fmt.font_family, self.fonts))
+        self.v_font = tk.StringVar()
+        self._font_notice = tk.StringVar()
+        self._load_font_choice()
         self.v_size = tk.IntVar(value=self.fmt.font_size)
         self.v_title = tk.IntVar(value=self.fmt.title_size)
         self.v_density = tk.StringVar(value=_label(DENSITIES, self.fmt.density))
@@ -414,8 +493,10 @@ class App:
         typography = self._format_groups["Tipografía"][1]
         table = self._format_groups["Tabla"][1]
         page = self._format_groups["Página"][1]
+        font_picker = ttk.Combobox(typography, textvariable=self.v_font, values=self.fonts, state="readonly")
+        font_picker.bind("<<ComboboxSelected>>", lambda _event: self._font_notice.set(""))
         typography_fields = (
-            ("Fuente", ttk.Combobox(typography, textvariable=self.v_font, values=self.fonts, state="readonly")),
+            ("Fuente", font_picker),
             ("Tamaño del cuerpo", ttk.Spinbox(typography, from_=8, to=16, textvariable=self.v_size, width=6)),
             ("Tamaño del título", ttk.Spinbox(typography, from_=8, to=24, textvariable=self.v_title, width=6)),
             ("Encabezado extra", ttk.Entry(typography, textvariable=self.v_extra)),
@@ -433,6 +514,8 @@ class App:
         for body, fields in ((typography, typography_fields), (table, table_fields), (page, page_fields)):
             for index, (label, widget) in enumerate(fields):
                 self._field(body, index * 2, label, widget)
+        ttk.Label(typography, textvariable=self._font_notice, style="InspectorMeta.TLabel",
+                  wraplength=215).grid(row=len(typography_fields) * 2, column=0, sticky="w")
 
         for row, (label, variable) in enumerate((
             ("Filas alternadas", self.v_zebra),
@@ -649,7 +732,7 @@ class App:
     def _load_vars_from_format(self) -> None:
         self._loading_format = True
         try:
-            self.v_font.set(resolve_font(self.fmt.font_family, self.fonts))
+            self._load_font_choice()
             self.v_size.set(self.fmt.font_size)
             self.v_title.set(self.fmt.title_size)
             self.v_density.set(_label(DENSITIES, self.fmt.density))
@@ -666,6 +749,15 @@ class App:
         finally:
             self._loading_format = False
         self._update_ui_summary()
+
+    def _load_font_choice(self) -> None:
+        family = self.fmt.font_family
+        effective = resolve_font(family, self.fonts)
+        self.v_font.set(effective)
+        self._font_notice.set(
+            f"{family} no disponible para PDF. Se usa {effective}."
+            if family.casefold() != effective.casefold() else ""
+        )
 
     # ------------------------------------------------------------------ áreas
 
@@ -761,6 +853,7 @@ class App:
             return
         if area != self.current_area:
             self.current_area = area
+            self._open_pdf_request = None
             self._refresh_preview()
 
     # ------------------------------------------------------------- vista previa
@@ -768,6 +861,7 @@ class App:
     def _schedule(self, *_args) -> None:
         if self._loading_format:
             return
+        self._open_pdf_request = None
         if self._batch_active or self._printing:
             # El cambio no se pierde: se refresca cuando termine el trabajo.
             self._preview_pending = True
@@ -820,8 +914,9 @@ class App:
         area = self.current_area
         fmt_hash = self._fmt_hash(area)
         state = self._previews.get(area)
-        if state is not None and state.fmt_hash == fmt_hash:
+        if state is not None and state.fmt_hash == fmt_hash and state.pdf.is_file():
             self._show_preview_status(area, state)
+            self._open_requested_pdf(area, state)
             return
 
         fmt = Formato.from_dict(self.fmt.to_dict())
@@ -870,13 +965,24 @@ class App:
 
     def _on_preview(self, result) -> None:
         if isinstance(result, Exception):
+            self._open_pdf_request = None
             self._job_seq.clear()
             self._held_status = None
             self._set_status(f"No se pudo generar la vista previa: {result}", error=True)
             return
         area, document, pdf, pages, fmt_hash, seq = result
+        self._sync_format()
+        if self._job_seq.get(area) != seq or area != self.current_area or fmt_hash != self._fmt_hash(area):
+            if self._job_seq.get(area) == seq:
+                self._job_seq.pop(area)
+            try:
+                pdf.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return
         canvas = self._canvases.get(area)
         if document is None:
+            self._open_pdf_request = None
             self._held_status = None
             if self._job_seq.get(area) == seq:
                 self._job_seq.pop(area, None)
@@ -900,6 +1006,7 @@ class App:
         self._drop_old_pdfs(area, keep=pdf)
         if area == self.current_area:
             self._show_preview_status(area, state)
+            self._open_requested_pdf(area, state)
 
     def _show_preview_status(self, area: int, state: PreviewState) -> None:
         if self._held_status is not None:
@@ -955,14 +1062,22 @@ class App:
             self._set_status(f"No se pudo abrir la carpeta: {error}", error=True)
 
     def _open_pdf(self) -> None:
-        state = self._current_preview()
-        if state is not None and state.pdf.exists():
-            try:
-                os.startfile(str(state.pdf))
-            except OSError as error:
-                self._set_status(f"No se pudo abrir el PDF: {error}", error=True)
-        else:
-            self._set_status("Todavía no hay PDF de esta área", error=True)
+        if self._printing or self._batch_active or not self.selection:
+            self._set_status("Selecciona un área y espera a que termine el trabajo en curso", error=True)
+            return
+        self._sync_format()
+        area = self.current_area if self.current_area in self.selection else self.selection[0]
+        self._open_pdf_request = (area, self._fmt_hash(area))
+        self._refresh_preview()
+
+    def _open_requested_pdf(self, area: int, state: PreviewState) -> None:
+        if self._open_pdf_request != (area, state.fmt_hash):
+            return
+        self._open_pdf_request = None
+        try:
+            os.startfile(str(state.pdf))
+        except OSError as error:
+            self._set_status(f"No se pudo abrir el PDF: {error}", error=True)
 
     def _save_excel(self) -> None:
         if self._batch_active or self._printing:
@@ -1193,6 +1308,19 @@ class App:
             self._set_status(f"No se pudo guardar la configuración: {error}", error=True)
 
     def _on_close(self) -> None:
+        if self._update_downloading:
+            messagebox.showinfo("Actualizar Stocky", "Espera a que termine la descarga.", parent=self.root)
+            return
+        if self._update_stage and self._update_release:
+            if self._printing or self._batch_active:
+                messagebox.showinfo("Actualizar Stocky", "Espera a que termine el trabajo en curso.", parent=self.root)
+                return
+            stage, running_hash = self._update_stage
+            try:
+                updater.schedule_install(Path(sys.executable).resolve(), stage, self._update_release, running_hash)
+            except OSError as error:
+                messagebox.showerror("Actualizar Stocky", str(error), parent=self.root)
+                return
         if self._printing:
             try:
                 if not messagebox.askokcancel(

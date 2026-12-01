@@ -10,7 +10,7 @@ import io
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import pypdfium2 as pdfium
 from PIL import Image, ImageTk
@@ -19,6 +19,7 @@ from . import printing as printing_api
 from .areas import area_name
 from .layout import build_document
 from .models import StockReport
+from .outlook_csv import send_csv, source_signature, valid_address
 from .pdfgen import write_pdf
 from .presets import Config, Formato
 
@@ -131,6 +132,9 @@ class BatchWindow:
         ]
         self.seq = 0
         self.printing = False
+        self.mailing = False
+        self._mail_request: tuple[tuple[int, int], str, str] | None = None
+        self._mail_source = Path(app.source)
         self.canceled = False
         self._closed = False
         self._rebuild_active = False
@@ -185,6 +189,53 @@ class BatchWindow:
         self.printer_note = ttk.Label(top, text="", style="Muted.TLabel")
         self.printer_note.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self._refresh_printers()
+        self._build_mail_controls(top)
+
+    def _build_mail_controls(self, parent: ttk.Frame) -> None:
+        panel = ttk.Frame(parent, padding=(0, 8, 0, 0))
+        panel.grid(row=2, column=0, columnspan=3, sticky="ew")
+        panel.columnconfigure(1, weight=1)
+        self._mail_enabled = tk.BooleanVar(master=panel, value=False)
+        self._mail_to = tk.StringVar(master=panel)
+        is_csv = self._mail_source.suffix.lower() == ".csv"
+        self._mail_status = tk.StringVar(
+            master=panel, value=f"Adjunto: {self._mail_source.name}" if is_csv else "El envío requiere un CSV original."
+        )
+        check = ttk.Checkbutton(panel, text="Enviar CSV al terminar", variable=self._mail_enabled)
+        check.grid(row=0, column=0, columnspan=2, sticky="w")
+        setup = ttk.Button(panel, text="Configurar correo", style="Ghost.TButton", command=self._configure_mail)
+        setup.grid(row=0, column=2, sticky="e")
+        ttk.Label(panel, text="Para").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        entry = ttk.Entry(panel, textvariable=self._mail_to)
+        entry.grid(row=1, column=1, sticky="ew")
+        bryan = ttk.Button(panel, text="Enviar a Bryan J.", style="Ghost.TButton", command=self._choose_bryan)
+        bryan.grid(row=1, column=2, sticky="e", padx=(8, 0))
+        ttk.Label(panel, textvariable=self._mail_status).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self._mail_controls = (check, setup, entry, bryan)
+        self._mail_is_csv = is_csv
+
+    def _configure_mail(self) -> bool:
+        sender = simpledialog.askstring("Correo de Stocky", "Cuenta emisora en Outlook clásico",
+                                        initialvalue=self.cfg.mail_sender, parent=self.window)
+        if sender is None:
+            return False
+        bryan = simpledialog.askstring("Correo de Stocky", "Dirección para «Enviar a Bryan J.» (opcional)",
+                                       initialvalue=self.cfg.mail_bryan, parent=self.window)
+        if bryan is None:
+            return False
+        sender, bryan = sender.strip(), bryan.strip()
+        if not valid_address(sender) or (bryan and not valid_address(bryan)):
+            self._mail_status.set("Revisa las direcciones de correo.")
+            return False
+        self.cfg.mail_sender, self.cfg.mail_bryan = sender, bryan
+        self.app._save_config()
+        return True
+
+    def _choose_bryan(self) -> None:
+        if not self.cfg.mail_bryan and (not self._configure_mail() or not self.cfg.mail_bryan):
+            return
+        self._mail_to.set(self.cfg.mail_bryan)
+        self._mail_enabled.set(True)
 
     def _build_list(self) -> None:
         holder = ttk.Frame(self.window, padding=(14, 4))
@@ -333,12 +384,15 @@ class BatchWindow:
         self.total_var.set(f"Total: {total} hoja{'s' if total != 1 else ''}")
         preparing = any(row.preparing for row in self.rows)
         ready = any(row.include and not row.error and row.pdf is not None for row in self.rows)
-        enabled = ready and not preparing and not self.printing
+        enabled = ready and not preparing and not self.printing and not self.mailing
         try:
             self.print_button.state(["!disabled"] if enabled else ["disabled"])
         except tk.TclError:
             pass
-        self._set_rows_enabled(not self.printing)
+        self._set_rows_enabled(not (self.printing or self.mailing))
+        mail_state = ["!disabled"] if self._mail_is_csv and not (self.printing or self.mailing) else ["disabled"]
+        for control in self._mail_controls:
+            control.state(mail_state)
 
     def _set_rows_enabled(self, enabled: bool) -> None:
         state = ["!disabled"] if enabled else ["disabled"]
@@ -349,7 +403,7 @@ class BatchWindow:
                 except tk.TclError:
                     pass
         try:
-            self.printer_combo.state(["readonly"] if enabled else ["disabled"])
+            self.printer_combo.state(["!disabled", "readonly"] if enabled else ["disabled"])
         except tk.TclError:
             pass
 
@@ -437,7 +491,7 @@ class BatchWindow:
             self._set_status("Listo para imprimir")
 
     def _on_include(self, row: AreaPreview, variable: tk.BooleanVar) -> None:
-        if self._closed or self.printing:
+        if self._closed or self.printing or self.mailing:
             return
         row.include = bool(variable.get())
         self._update_totals()
@@ -455,7 +509,7 @@ class BatchWindow:
         self._update_totals()
 
     def _on_barcode(self, row: AreaPreview, variable: tk.BooleanVar) -> None:
-        if self._closed or self.printing:
+        if self._closed or self.printing or self.mailing:
             return
         row.barcode = bool(variable.get())
         row.dirty = True
@@ -495,7 +549,7 @@ class BatchWindow:
 
     # ------------------------------------------------------------------ imprimir
     def _print(self) -> None:
-        if self._closed or self.printing:
+        if self._closed or self.printing or self.mailing:
             return
         if any(row.preparing for row in self.rows):
             self._set_status("Esperá a que terminen las vistas previas", error=True)
@@ -511,6 +565,22 @@ class BatchWindow:
         if not printer:
             self._set_status("Elegí una impresora", error=True)
             return
+        self._mail_request = None
+        if self._mail_enabled.get():
+            recipient = self._mail_to.get().strip()
+            sender = self.cfg.mail_sender.strip()
+            if not self._mail_is_csv or not valid_address(sender) or not valid_address(recipient):
+                self._mail_status.set("Completa la cuenta emisora y Para, o desmarca el envío para imprimir.")
+                return
+            if any(row.error for row in self.rows):
+                self._mail_status.set("El CSV no se enviará porque hay áreas con errores de preparación.")
+            else:
+                try:
+                    signature = source_signature(self._mail_source)
+                    self._mail_request = (signature, sender, recipient)
+                    self._mail_status.set(f"Adjunto: {self._mail_source.name}")
+                except OSError:
+                    self._mail_status.set("No se pudo leer el CSV. Solo se realizará la impresión.")
         self._queue = [
             (row.area, row.pdf, max(1, int(row.copies))) for row in included
         ]
@@ -568,6 +638,35 @@ class BatchWindow:
             self._set_status(f"Listo: {self._printed_pages} página(s) enviadas")
         if warning:
             self._set_status(f"{self.status_var.get()} · {warning}", error=True)
+        request, self._mail_request = self._mail_request, None
+        if request is None:
+            return
+        if self.canceled or self._errors or not self._printed_pages:
+            self._mail_status.set("El CSV no se envió porque la impresión no se completó.")
+            return
+        signature, sender, recipient = request
+        folder = self.app.config_path.parent
+        self.mailing = True
+        self._update_totals()
+        self._mail_status.set("Entregando CSV a Outlook…")
+
+        def done(result) -> None:
+            if self._closed:
+                return
+            self.mailing = False
+            self._mail_enabled.set(False)
+            self._update_totals()
+            if isinstance(result, (ValueError, RuntimeError)):
+                self._mail_status.set(str(result))
+            elif isinstance(result, Exception):
+                self._mail_status.set("No se pudo preparar el envío del CSV.")
+            else:
+                self._mail_status.set(result)
+
+        try:
+            self.runner.submit(lambda: send_csv(self._mail_source, signature, sender, recipient, folder), done)
+        except RuntimeError as exc:
+            done(exc)
 
     # ------------------------------------------------------------------- cierre
     def _save_settings(self) -> None:
@@ -583,6 +682,9 @@ class BatchWindow:
     def close(self, silent: bool = False) -> bool:
         if self._closed:
             return True
+        if self.mailing and not silent:
+            self._mail_status.set("Espera a que Outlook confirme el estado del CSV.")
+            return False
         if self.printing and not silent:
             try:
                 if not messagebox.askokcancel(

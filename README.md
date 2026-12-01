@@ -23,6 +23,11 @@ nativa.
 - **Guardar Excel**: guarda el `.xlsx` del área activa junto al reporte.
 - **Imprimir**: abre el diálogo de Windows (impresora, copias, rango de páginas,
   propiedades de papel/orientación/calidad) e imprime el área activa.
+- **Imprimir seleccionadas**: en un reporte CSV, «Configurar correo» permite
+  guardar localmente la cuenta emisora de Outlook clásico y el contacto de
+  «Enviar a Bryan J.». El campo «Para» admite otro destinatario. Si activás
+  «Enviar CSV al terminar», Stocky adjunta el CSV original tras un lote exitoso
+  y evita duplicar el envío al mismo destinatario ese día.
 - **Generar todos**: crea un PDF por área marcada en `Stock AAAA-MM-DD`, con
   progreso y cancelación. No genera Excel.
 
@@ -41,7 +46,7 @@ la carpeta temporal del usuario. Para guardar un PDF o Excel se necesita permiso
 de escritura junto al reporte. El ejecutable carece de firma digital y la
 política de un equipo administrado puede limitar su ejecución.
 
-El ejecutable del **24 de noviembre de 2026** pesa **32.836.391 bytes**. Su SHA-256 es
+El ejecutable publicado como **v2026.11.24** pesa **32.836.391 bytes**. Su SHA-256 es
 `f91d79f6ed614ce927069eb22267a2b0044a5e8a04e884a42fa4737d5b73acae`.
 En la PC de desarrollo con Windows 11 x64 abrió el reporte, mostró el inspector y
 la vista previa, y cerró sin elevación. [Alcance de la verificación](docs/superpowers/specs/2026-11-23-panel-ajustes-ios-design.md#verificación-del-ejecutable--2026-11-24).
@@ -93,6 +98,23 @@ $pyinstaller = Get-Content requirements-dev.txt | Where-Object { $_ -match '^pyi
 
 El script genera `dist/Stocky.exe` y `dist/LEEME Stocky.txt`. Podés entregar
 el LEEME como guía. El acceso directo de desarrollo es opcional.
+
+## Actualizar el portable
+
+La primera versión que incluye el actualizador debe copiarse una vez. Guardá
+el ejecutable en una carpeta donde tu cuenta tenga permiso de escritura.
+Stocky busca publicaciones estables al abrir un reporte. Cuando hay una nueva,
+elegí **Actualizar al cerrar**. La descarga se verifica con SHA-256 y se aplica
+al cerrar Stocky después de terminar los trabajos activos. La versión anterior
+queda junto al ejecutable con el sufijo `.previous.exe`.
+
+Si Windows, la red o una carpeta bloquean el reemplazo, la versión anterior
+sigue disponible. Un fallo al reemplazar se registra como
+`Stocky.exe.update-error.txt` junto al ejecutable, si la carpeta admite escritura.
+
+Para publicar una versión, actualizá `stocky/version.py` en `main` y subí la
+etiqueta correspondiente, por ejemplo `v2026.12.01`. El flujo de GitHub Actions
+compila en Windows, genera el SHA-256 y adjunta ambos archivos a la publicación.
 
 ## Notas
 

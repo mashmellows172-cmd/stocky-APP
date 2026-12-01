@@ -32,6 +32,7 @@ BARCODE_HEIGHT = 6.0
 BARCODE_GAP = 0.6
 BARCODE_COLUMN_MIN = 32.9
 DENSITY_FACTORS = {"compacta": 1.2, "normal": 1.5, "amplia": 1.8}
+DENSITY_PADDING = {"compacta": 0.8, "normal": 1.2, "amplia": 1.8}
 BASE_WEIGHTS = {"plu": 11.0, "codigo": 17.0, "rubro": 24.0, "descripcion": 44.0,
                 "disponible": 11.0, "precio": 13.0}
 WIDE_DESC_WEIGHT = 56.0
@@ -244,7 +245,8 @@ def _cell_height(cell: Cell) -> float:
 
 def _row_height(cells: list[Cell], fmt: Formato) -> float:
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
-    content = max((_cell_height(cell) for cell in cells), default=0.0) + 1.2
+    content = max((_cell_height(cell) for cell in cells), default=0.0)
+    content += DENSITY_PADDING.get(fmt.density, 1.2)
     return round(max(nominal, content), 3)
 
 
@@ -290,7 +292,7 @@ def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool,
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
     height = max(_mm(size) * 1.2, nominal * 0.8)
     if code:
-        height = max(height, _mm(size) * LINE_FACTOR + BARCODE_GAP + BARCODE_HEIGHT + 1.2)
+        height = max(height, _cell_height(cells[code_index]) + DENSITY_PADDING.get(fmt.density, 1.2))
     return Row(cells=cells, height=round(height, 3), zebra=zebra), skipped
 
 
