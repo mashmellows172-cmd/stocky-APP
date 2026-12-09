@@ -331,3 +331,43 @@ def test_app_inicio_sin_pytest_env_activa_watcher_y_auto_sync(report_mini, tmp_p
     finally:
         app._on_close()
     assert app._watcher is None
+
+
+def test_sync_config_dialog_detecta_chat_id_y_habilita_telegram(app_root, monkeypatch):
+    cfg = Config()
+    dlg = sync_ui.SyncConfigDialog(app_root, cfg, lambda: None)
+    try:
+        monkeypatch.setattr(dlg, "_run_in_background", lambda work, done: done(work()))
+        monkeypatch.setattr(
+            sync_ui,
+            "detect_telegram_chat_id",
+            lambda token: (True, "555000111", "Chat detectado: Bryan (ID 555000111)"),
+        )
+        dlg._tg_token_var.set("12345:TOKEN_REAL")
+        dlg._tg_enabled_var.set(False)
+        dlg._detect_telegram_chat()
+        assert dlg._tg_chat_id_var.get() == "555000111"
+        assert dlg._tg_enabled_var.get() is True
+        assert dlg._feedback._badge.cget("text") == "✓"
+    finally:
+        dlg._cancel()
+
+
+def test_app_envio_rapido_telegram_desde_menu(report_mini, tmp_path, monkeypatch, app_root):
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        app.cfg.sync_telegram_token = "12345:TOKEN"
+        app.cfg.sync_telegram_chat_id = "987654"
+        sent = []
+        monkeypatch.setattr(app, "_update_in_background", lambda work, done: done(work()))
+        monkeypatch.setattr(
+            ui,
+            "sync_to_telegram",
+            lambda bundle, token, chat_id, **kwargs: sent.append((token, chat_id, kwargs.get("force")))
+            or ChannelResult(channel="telegram", ok=True, target=chat_id, message="Enviado a Telegram (stock_actual.csv)."),
+        )
+        app._send_telegram_now()
+        assert sent == [("12345:TOKEN", "987654", True)]
+        assert app._feedback._badge.cget("text") == "✓"
+    finally:
+        app._on_close()

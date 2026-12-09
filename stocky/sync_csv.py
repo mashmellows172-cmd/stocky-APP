@@ -87,6 +87,7 @@ __all__ = [
     "sync_to_folder",
     "sync_to_telegram",
     "test_telegram_connection",
+    "detect_telegram_chat_id",
     "sync_to_github",
     "sync_to_webhook",
     "test_cloud_connection",
@@ -764,6 +765,51 @@ def test_telegram_connection(
         return True, msg
     except Exception as exc:
         return False, _redact_secrets(str(exc), raw_token)
+
+
+def detect_telegram_chat_id(
+    token: str,
+    *,
+    timeout: float = 10.0,
+    api_base: str = "https://api.telegram.org",
+) -> tuple[bool, str, str]:
+    """Obtiene el ``chat_id`` más reciente desde ``getUpdates`` de Telegram."""
+    raw_token = (token or "").strip()
+    try:
+        clean_token = _validate_telegram_token(raw_token)
+        base = validate_https_url(api_base).rstrip("/")
+        _, body = _http_request(
+            f"{base}/bot{clean_token}/getUpdates?limit=20",
+            method="GET",
+            timeout=timeout,
+            secrets=(clean_token,),
+        )
+        data = _parse_telegram_json(body, clean_token)
+        updates = data.get("result") or []
+        for item in reversed(updates):
+            if not isinstance(item, dict):
+                continue
+            for key in ("message", "edited_message", "channel_post", "my_chat_member"):
+                msg_obj = item.get(key)
+                if not isinstance(msg_obj, dict):
+                    continue
+                chat = msg_obj.get("chat")
+                if isinstance(chat, dict) and chat.get("id") is not None:
+                    chat_id = str(chat["id"])
+                    label = (
+                        chat.get("title")
+                        or chat.get("username")
+                        or chat.get("first_name")
+                        or chat_id
+                    )
+                    return True, chat_id, f"Chat detectado: {label} (ID {chat_id})"
+        return (
+            False,
+            "",
+            "No hay mensajes recientes. Abrí tu bot en Telegram, mandale 'hola' y tocá Detectar otra vez.",
+        )
+    except Exception as exc:
+        return False, "", _redact_secrets(str(exc), raw_token)
 
 
 def sync_to_telegram(

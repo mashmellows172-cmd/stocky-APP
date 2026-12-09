@@ -36,7 +36,7 @@ from .presets import DEFAULT_CONFIG_PATH, DEFAULT_MAIL_RECIPIENT, Config, Format
 from .preview import PreviewCanvas
 from .print_batch import BatchWindow, barcode_for
 from .printing import PrintError, ask_print_settings, print_pdf
-from .sync_csv import FolderWatcher, SyncSummary, run_sync
+from .sync_csv import FolderWatcher, SyncSummary, build_sync_bundle, run_sync, sync_to_telegram
 from .sync_ui import SyncConfigDialog
 from .tempfiles import cleanup_stale
 from .theme import COLORS, apply as apply_theme
@@ -308,6 +308,8 @@ class App:
         self.top_mail_button.grid(row=0, column=2, padx=(0, 6))
 
         self._more_menu = tk.Menu(top_actions, tearoff=0)
+        self._more_menu.add_command(label="Enviar a Telegram", command=self._send_telegram_now)
+        self._telegram_send_item = _MenuItemAction(self._more_menu, self._more_menu.index("end"))
         self._more_menu.add_command(label="Nube / Sync…", command=self._configure_sync)
         self.sync_config_button = _MenuItemAction(self._more_menu, self._more_menu.index("end"))
         self._more_menu.add_command(label="Configurar correo…", command=self._configure_mail)
@@ -471,11 +473,64 @@ class App:
     def _refresh_sync_buttons(self) -> None:
         blocked = self._syncing or self._batch_active or self._printing or self._opening_report
         state = ["disabled"] if blocked else ["!disabled"]
-        for button in (self.sync_button, self.sync_config_button):
+        for button in (self.sync_button, self.sync_config_button, self._telegram_send_item):
             try:
                 button.state(state)
             except tk.TclError:
                 pass
+
+    def _send_telegram_now(self) -> None:
+        if self._closing:
+            return
+        if self._syncing:
+            self._set_status("Ya hay una sincronización en curso", tone="warning")
+            return
+        if self._batch_active or self._printing or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso", tone="warning")
+            return
+        if not self.cfg.sync_telegram_token.strip() or not self.cfg.sync_telegram_chat_id.strip():
+            if not self._configure_sync(trigger_if_requested=False):
+                return
+            if not self.cfg.sync_telegram_token.strip() or not self.cfg.sync_telegram_chat_id.strip():
+                self._set_status("Configurá Token y Chat ID de Telegram en «Nube / Sync»", tone="warning")
+                return
+
+        self._syncing = True
+        self._refresh_sync_buttons()
+        self._sync_busy_cursor()
+        self._set_status("Enviando CSV a Telegram…", tone="progress", busy=True)
+
+        report = self.report
+        source_path = self.source
+        cfg_snapshot = Config.from_dict(self.cfg.to_dict())
+        cfg_dir = self.config_path.parent
+
+        def work():
+            bundle = build_sync_bundle(
+                report,
+                source_path,
+                include_zero_stock=cfg_snapshot.sync_include_zero_stock,
+                include_raw_csv=cfg_snapshot.sync_include_raw_csv,
+            )
+            return sync_to_telegram(
+                bundle,
+                cfg_snapshot.sync_telegram_token,
+                cfg_snapshot.sync_telegram_chat_id,
+                send_json=cfg_snapshot.sync_telegram_send_json,
+                config_dir=cfg_dir,
+                force=True,
+            )
+
+        def done(result) -> None:
+            self._syncing = False
+            self._refresh_sync_buttons()
+            self._sync_busy_cursor()
+            if isinstance(result, Exception):
+                self._set_status(f"No se pudo enviar a Telegram: {result}", tone="error")
+                return
+            self._set_status(result.message, tone="success" if result.ok else "error")
+
+        self._update_in_background(work, done)
 
     def _configure_sync(self, *, trigger_if_requested: bool = True) -> bool:
         if self._syncing:
@@ -1401,7 +1456,7 @@ class App:
                 button.state(state)
             except tk.TclError:
                 pass
-        for button in (self.sync_button, self.sync_config_button):
+        for button in (self.sync_button, self.sync_config_button, self._telegram_send_item):
             try:
                 button.state(sync_state)
             except tk.TclError:

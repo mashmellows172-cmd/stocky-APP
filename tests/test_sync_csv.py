@@ -28,6 +28,7 @@ from stocky.sync_csv import (
     SyncSummary,
     _SafeRedirectHandler,
     atomic_write_bytes,
+    detect_telegram_chat_id,
     build_normalized_csv,
     build_normalized_json,
     build_sync_bundle,
@@ -545,3 +546,31 @@ def test_folder_watcher_debounce_ignore_and_shutdown(tmp_path):
     finally:
         watcher.stop(timeout=2.0)
     assert not watcher.is_running
+
+
+def test_detect_telegram_chat_id_encuentra_ultimo_chat_y_maneja_vacio(monkeypatch):
+    def handler_ok(req: Request):
+        assert "/getUpdates" in req.full_url
+        payload = {
+            "ok": True,
+            "result": [
+                {"update_id": 1, "message": {"chat": {"id": 111, "first_name": "Viejo"}}},
+                {"update_id": 2, "message": {"chat": {"id": -100777, "title": "Stocky Móvil"}}},
+            ],
+        }
+        return _FakeResponse(json.dumps(payload).encode("utf-8"), status=200)
+
+    _mock_opener(monkeypatch, handler_ok)
+    ok, chat_id, msg = detect_telegram_chat_id("12345:MI_TOKEN")
+    assert ok is True
+    assert chat_id == "-100777"
+    assert "Stocky Móvil" in msg
+
+    def handler_empty(req: Request):
+        return _FakeResponse(json.dumps({"ok": True, "result": []}).encode("utf-8"), status=200)
+
+    _mock_opener(monkeypatch, handler_empty)
+    ok_empty, cid_empty, msg_empty = detect_telegram_chat_id("12345:MI_TOKEN")
+    assert ok_empty is False
+    assert cid_empty == ""
+    assert "hola" in msg_empty.lower()

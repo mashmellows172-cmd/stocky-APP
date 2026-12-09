@@ -6,6 +6,7 @@ import queue
 import re
 import threading
 import tkinter as tk
+import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, ttk
@@ -14,6 +15,7 @@ from .feedback import StatusFeedback
 from .presets import SYNC_CLOUD_PROVIDERS, SYNC_WEBHOOK_METHODS, Config
 from .sync_csv import (
     SyncSecurityError,
+    detect_telegram_chat_id,
     test_cloud_connection,
     test_telegram_connection,
     validate_https_url,
@@ -46,6 +48,7 @@ class SyncConfigDialog:
         self.sync_requested = False
         self._closed = False
         self._testing_telegram = False
+        self._detecting_telegram = False
         self._testing_cloud = False
 
         self.window = tk.Toplevel(parent)
@@ -256,7 +259,7 @@ class SyncConfigDialog:
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(2, 0))
 
         # 3. Telegram Bot
-        tg_box = ttk.LabelFrame(body, text="Telegram Bot (acceso móvil)", padding=10)
+        tg_box = ttk.LabelFrame(body, text="Telegram Bot (acceso móvil en 2 pasos)", padding=10)
         tg_box.grid(row=2, column=0, sticky="ew", pady=(0, 10))
         tg_box.columnconfigure(1, weight=1)
 
@@ -265,40 +268,62 @@ class SyncConfigDialog:
             text="Enviar archivo actualizado por Telegram Bot",
             variable=self._tg_enabled_var,
             style="Row.TCheckbutton",
-        ).grid(row=0, column=0, columnspan=3, sticky="ew")
+        ).grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Button(
+            tg_box,
+            text="Abrir @BotFather",
+            style="Quick.TButton",
+            command=lambda: webbrowser.open("https://t.me/BotFather"),
+        ).grid(row=0, column=2, sticky="e", padx=(6, 0))
+
+        ttk.Label(
+            tg_box,
+            text="1) Pegá el token de @BotFather · 2) Mandale 'hola' a tu bot y tocá «Detectar ID».",
+            style="InspectorMeta.TLabel",
+            wraplength=560,
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(2, 4))
 
         ttk.Label(tg_box, text="Token del Bot").grid(
-            row=1, column=0, sticky="w", padx=(0, 8), pady=(6, 2)
+            row=2, column=0, sticky="w", padx=(0, 8), pady=(4, 2)
         )
         self._tg_token_entry = ttk.Entry(tg_box, textvariable=self._tg_token_var, show="•")
-        self._tg_token_entry.grid(row=1, column=1, sticky="ew", pady=(6, 2))
+        self._tg_token_entry.grid(row=2, column=1, sticky="ew", pady=(4, 2))
         ttk.Checkbutton(
             tg_box,
             text="Ver",
             variable=self._tg_show_token_var,
             command=self._toggle_tg_token,
-        ).grid(row=1, column=2, sticky="w", padx=(6, 0), pady=(6, 2))
+        ).grid(row=2, column=2, sticky="w", padx=(6, 0), pady=(4, 2))
 
         ttk.Label(tg_box, text="Chat ID").grid(
-            row=2, column=0, sticky="w", padx=(0, 8), pady=4
+            row=3, column=0, sticky="w", padx=(0, 8), pady=4
         )
         ttk.Entry(tg_box, textvariable=self._tg_chat_id_var).grid(
-            row=2, column=1, sticky="ew", pady=4
+            row=3, column=1, sticky="ew", pady=4
         )
+        tg_btns = ttk.Frame(tg_box)
+        tg_btns.grid(row=3, column=2, sticky="e", padx=(6, 0), pady=4)
+        self._detect_tg_btn = ttk.Button(
+            tg_btns,
+            text="Detectar ID",
+            style="Quick.TButton",
+            command=self._detect_telegram_chat,
+        )
+        self._detect_tg_btn.grid(row=0, column=0, padx=(0, 4))
         self._test_tg_btn = ttk.Button(
-            tg_box,
-            text="Probar Telegram",
+            tg_btns,
+            text="Probar",
             style="Ghost.TButton",
             command=self._test_telegram,
         )
-        self._test_tg_btn.grid(row=2, column=2, sticky="e", padx=(6, 0), pady=4)
+        self._test_tg_btn.grid(row=0, column=1)
 
         ttk.Checkbutton(
             tg_box,
             text="Adjuntar también stock_actual.json",
             variable=self._tg_send_json_var,
             style="Row.TCheckbutton",
-        ).grid(row=3, column=0, columnspan=3, sticky="ew")
+        ).grid(row=4, column=0, columnspan=3, sticky="ew")
 
         # 4. Nube API / GitHub / Webhook
         cloud_box = ttk.LabelFrame(body, text="Nube API / GitHub / Webhook", padding=10)
@@ -546,6 +571,42 @@ class SyncConfigDialog:
                 return
             ok, msg = result
             self._feedback.set(msg, tone="success" if ok else "error")
+
+        self._run_in_background(work, done)
+
+    def _detect_telegram_chat(self) -> None:
+        if self._detecting_telegram or self._closed:
+            return
+        token = self._tg_token_var.get().strip()
+        if not token:
+            self._feedback.set("Pegá primero el Token del Bot de @BotFather.", tone="error")
+            return
+        self._detecting_telegram = True
+        try:
+            self._detect_tg_btn.state(["disabled"])
+        except tk.TclError:
+            pass
+        self._feedback.set("Buscando tu Chat ID en Telegram…", tone="progress", busy=True)
+
+        def work():
+            return detect_telegram_chat_id(token)
+
+        def done(result) -> None:
+            self._detecting_telegram = False
+            try:
+                self._detect_tg_btn.state(["!disabled"])
+            except tk.TclError:
+                pass
+            if isinstance(result, Exception):
+                self._feedback.set(f"No se pudo detectar el Chat ID: {result}", tone="error")
+                return
+            ok, chat_id, msg = result
+            if ok and chat_id:
+                self._tg_chat_id_var.set(chat_id)
+                self._tg_enabled_var.set(True)
+                self._feedback.set(msg, tone="success")
+            else:
+                self._feedback.set(msg, tone="warning")
 
         self._run_in_background(work, done)
 
