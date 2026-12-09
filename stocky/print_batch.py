@@ -10,18 +10,21 @@ import io
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 import pypdfium2 as pdfium
 from PIL import Image, ImageTk
 
 from . import printing as printing_api
 from .areas import area_name
+from .feedback import StatusFeedback, Tone
 from .layout import build_document
+from .mail_ui import MailConfigDialog, short_recipient_label, smtp_from_config
 from .models import StockReport
 from .outlook_csv import send_csv, source_signature, valid_address
 from .pdfgen import write_pdf
-from .presets import Config, Formato
+from .presets import Config, DEFAULT_MAIL_RECIPIENT, Formato
+from .theme import COLORS
 
 DEFAULT_COPIES = {9: 5, 8: 2, 46: 2, 99: 3}
 
@@ -138,6 +141,9 @@ class BatchWindow:
         self.canceled = False
         self._closed = False
         self._rebuild_active = False
+        self._rebuild_queue: list[int] = []
+        self._rebuild_index = 0
+        self._rebuild_seq = 0
         self._job_areas: list[int] = []
         self._widgets: dict[int, dict] = {}
         self._images: dict[int, ImageTk.PhotoImage] = {}
@@ -162,7 +168,7 @@ class BatchWindow:
         if self.rows:
             self._submit_rebuild()
         else:
-            self._set_status("No hay áreas marcadas", error=True)
+            self._set_status("No hay áreas marcadas", tone="warning")
         self.window.after_idle(self._grab)
 
     def _grab(self) -> None:
@@ -183,9 +189,10 @@ class BatchWindow:
         self.printer_combo = ttk.Combobox(top, textvariable=self.printer_var, state="readonly")
         self.printer_combo.grid(row=0, column=1, sticky="ew")
         self.printer_combo.bind("<<ComboboxSelected>>", lambda _event: self._on_printer())
-        ttk.Button(top, text="Actualizar", style="Ghost.TButton", command=self._refresh_printers).grid(
-            row=0, column=2, padx=(8, 0)
+        self._refresh_printers_btn = ttk.Button(
+            top, text="Actualizar", style="Ghost.TButton", command=lambda: self._refresh_printers(notify=True)
         )
+        self._refresh_printers_btn.grid(row=0, column=2, padx=(8, 0))
         self.printer_note = ttk.Label(top, text="", style="Muted.TLabel")
         self.printer_note.grid(row=1, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self._refresh_printers()
@@ -196,7 +203,8 @@ class BatchWindow:
         panel.grid(row=2, column=0, columnspan=3, sticky="ew")
         panel.columnconfigure(1, weight=1)
         self._mail_enabled = tk.BooleanVar(master=panel, value=False)
-        self._mail_to = tk.StringVar(master=panel)
+        habitual = self._habitual_recipient()
+        self._mail_to = tk.StringVar(master=panel, value=habitual)
         is_csv = self._mail_source.suffix.lower() == ".csv"
         self._mail_status = tk.StringVar(
             master=panel, value=f"Adjunto: {self._mail_source.name}" if is_csv else "El envío requiere un CSV original."
@@ -208,34 +216,54 @@ class BatchWindow:
         ttk.Label(panel, text="Para").grid(row=1, column=0, sticky="w", padx=(0, 8))
         entry = ttk.Entry(panel, textvariable=self._mail_to)
         entry.grid(row=1, column=1, sticky="ew")
-        bryan = ttk.Button(panel, text="Enviar a Bryan J.", style="Ghost.TButton", command=self._choose_bryan)
-        bryan.grid(row=1, column=2, sticky="e", padx=(8, 0))
-        ttk.Label(panel, textvariable=self._mail_status).grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
-        self._mail_controls = (check, setup, entry, bryan)
+        self._quick_mail_button = ttk.Button(
+            panel,
+            text=f"Usar {short_recipient_label(habitual)}",
+            style="Ghost.TButton",
+            command=self._choose_habitual_recipient,
+        )
+        self._quick_mail_button.grid(row=1, column=2, sticky="e", padx=(8, 0))
+        self._mail_status_label = ttk.Label(panel, textvariable=self._mail_status, style="Muted.TLabel")
+        self._mail_status_label.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self._mail_controls = (check, setup, entry, self._quick_mail_button)
         self._mail_is_csv = is_csv
 
+    def _habitual_recipient(self) -> str:
+        return (self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT).strip()
+
+    def _set_mail_feedback(self, text: str, tone: Tone = "idle") -> None:
+        self._mail_status.set(text)
+        color = {
+            "idle": COLORS["muted"],
+            "progress": COLORS["info"],
+            "success": COLORS["success"],
+            "warning": COLORS["warning"],
+            "error": COLORS["danger_ink"],
+        }.get(tone, COLORS["muted"])
+        try:
+            self._mail_status_label.configure(foreground=color)
+        except tk.TclError:
+            pass
+
     def _configure_mail(self) -> bool:
-        sender = simpledialog.askstring("Correo de Stocky", "Cuenta emisora en Outlook clásico",
-                                        initialvalue=self.cfg.mail_sender, parent=self.window)
-        if sender is None:
+        previous = self._habitual_recipient()
+        dialog = MailConfigDialog(self.window, self.cfg, self.app._save_config)
+        if not dialog.show():
             return False
-        bryan = simpledialog.askstring("Correo de Stocky", "Dirección para «Enviar a Bryan J.» (opcional)",
-                                       initialvalue=self.cfg.mail_bryan, parent=self.window)
-        if bryan is None:
-            return False
-        sender, bryan = sender.strip(), bryan.strip()
-        if not valid_address(sender) or (bryan and not valid_address(bryan)):
-            self._mail_status.set("Revisa las direcciones de correo.")
-            return False
-        self.cfg.mail_sender, self.cfg.mail_bryan = sender, bryan
-        self.app._save_config()
+        habitual = self._habitual_recipient()
+        self._quick_mail_button.configure(text=f"Usar {short_recipient_label(habitual)}")
+        if not self._mail_to.get().strip() or self._mail_to.get().strip() == previous:
+            self._mail_to.set(habitual)
+        self._set_mail_feedback(f"Configuración guardada · Destino habitual: {habitual}", tone="success")
         return True
 
-    def _choose_bryan(self) -> None:
-        if not self.cfg.mail_bryan and (not self._configure_mail() or not self.cfg.mail_bryan):
+    def _choose_habitual_recipient(self) -> None:
+        habitual = self._habitual_recipient()
+        if not valid_address(habitual) and not self._configure_mail():
             return
-        self._mail_to.set(self.cfg.mail_bryan)
+        self._mail_to.set(self._habitual_recipient())
         self._mail_enabled.set(True)
+        self._set_mail_feedback(f"Adjunto: {self._mail_source.name} → {self._mail_to.get().strip()}", tone="idle")
 
     def _build_list(self) -> None:
         holder = ttk.Frame(self.window, padding=(14, 4))
@@ -324,11 +352,13 @@ class BatchWindow:
             row=0, column=0, sticky="w"
         )
         self.status_var = tk.StringVar(value="Preparando…")
-        self.status_label = ttk.Label(footer, textvariable=self.status_var, style="Muted.TLabel")
-        self.status_label.grid(row=0, column=1, sticky="w", padx=(16, 8))
-        ttk.Button(footer, text="Cancelar", style="Ghost.TButton", command=self.close).grid(
-            row=0, column=2, padx=(8, 0)
+        self._feedback = StatusFeedback(
+            footer, initial_text="Preparando…", surface=COLORS["bg"], show_history_button=True
         )
+        self._feedback.widget().grid(row=0, column=1, sticky="ew", padx=(16, 8))
+        self.status_label = self._feedback.label
+        self.cancel_button = ttk.Button(footer, text="Cerrar", style="Ghost.TButton", command=self.close)
+        self.cancel_button.grid(row=0, column=2, padx=(8, 0))
         self.print_button = ttk.Button(
             footer, text="Imprimir", style="Accent.TButton", command=self._print
         )
@@ -343,14 +373,21 @@ class BatchWindow:
             return False
         return row.preparing or row.dirty or (row.pdf is None and not row.error)
 
-    def _set_status(self, text: str, error: bool = False) -> None:
+    def _set_status(
+        self,
+        text: str,
+        error: bool = False,
+        *,
+        tone: Tone | None = None,
+        progress: tuple[int, int] | None = None,
+        busy: bool = False,
+    ) -> None:
         if self._closed:
             return
+        resolved_tone: Tone = tone if tone is not None else ("error" if error else "idle")
         try:
             self.status_var.set(text)
-            self.status_label.configure(
-                foreground="#B91C1C" if error else "#64748B"
-            )
+            self._feedback.set(text, tone=resolved_tone, progress=progress, busy=busy)
         except tk.TclError:
             pass
 
@@ -404,6 +441,11 @@ class BatchWindow:
                     pass
         try:
             self.printer_combo.state(["!disabled", "readonly"] if enabled else ["disabled"])
+            self._refresh_printers_btn.state(["!disabled"] if enabled else ["disabled"])
+        except tk.TclError:
+            pass
+        try:
+            self.cancel_button.configure(text="Cancelar" if (self.printing or self.mailing) else "Cerrar")
         except tk.TclError:
             pass
 
@@ -417,78 +459,98 @@ class BatchWindow:
             self._update_totals()
             return
         self._rebuild_active = True
-        flags = {row.area: row.barcode for row in self.rows}
+        self._rebuild_seq += 1
+        self._rebuild_queue = areas
+        self._rebuild_index = 0
+        self._job_areas = areas
+        self._update_totals()
+        self._rebuild_next()
+
+    def _rebuild_next(self) -> None:
+        if self._closed:
+            return
+        if self._rebuild_index >= len(self._rebuild_queue):
+            self._finish_rebuild()
+            return
+        area = self._rebuild_queue[self._rebuild_index]
+        row = self._row(area)
+        if row is None or not self._needs_build(row):
+            self._rebuild_index += 1
+            self._rebuild_next()
+            return
+
+        total = len(self._rebuild_queue)
+        self._set_status(
+            f"Preparando vista previa {self._rebuild_index + 1} de {total} (Área {area:02d})…",
+            tone="progress",
+            progress=(self._rebuild_index + 1, total),
+        )
         fmt = self.fmt
         folder = self.folder
         self.seq += 1
         seq = self.seq
-        self._job_areas = areas
-        self._set_status("Actualizando las vistas previas…")
-        self._update_totals()
+        rebuild_seq = self._rebuild_seq
+        barcode = row.barcode
 
         def work():
-            built: list[AreaPreview] = []
-            for area in areas:
-                try:
-                    built.append(build_preview(self.report, area, fmt, flags[area], folder, seq))
-                except Exception as exc:
-                    built.append(AreaPreview(area=area, barcode=flags[area], error=str(exc)))
-            return built
+            try:
+                return build_preview(self.report, area, fmt, barcode, folder, seq)
+            except Exception as exc:
+                return AreaPreview(area=area, barcode=barcode, error=str(exc))
+
+        def done(result) -> None:
+            if self._closed or rebuild_seq != self._rebuild_seq:
+                return
+            if isinstance(result, Exception):
+                built = AreaPreview(area=area, barcode=barcode, error=str(result))
+            else:
+                built = result
+            target = self._row(built.area)
+            if target is not None:
+                target.pages = built.pages
+                target.pdf = built.pdf
+                target.thumbnail = built.thumbnail
+                target.skipped = built.skipped
+                target.barcode = built.barcode
+                target.error = built.error
+                target.preparing = False
+                target.dirty = False
+                if built.error:
+                    target.include = False
+                    widgets = self._widgets.get(target.area)
+                    if widgets is not None:
+                        widgets["include"].set(False)
+                self._refresh_row(target)
+            self._update_totals()
+            self._rebuild_index += 1
+            self._rebuild_next()
 
         try:
-            self.runner.submit(work, self._on_rebuilt)
+            self.runner.submit(work, done)
         except RuntimeError as exc:
             self._rebuild_active = False
-            for area in areas:
-                row = self._row(area)
-                if row is not None:
-                    row.preparing = False
-                    row.error = str(exc)
-                    self._refresh_row(row)
+            for pending_area in self._rebuild_queue[self._rebuild_index :]:
+                pending_row = self._row(pending_area)
+                if pending_row is not None:
+                    pending_row.preparing = False
+                    pending_row.error = str(exc)
+                    self._refresh_row(pending_row)
             self._update_totals()
-            self._set_status(f"No se pudo preparar el lote: {exc}", error=True)
+            self._set_status(f"No se pudo preparar el lote: {exc}", tone="error")
 
-    def _on_rebuilt(self, result) -> None:
+    def _finish_rebuild(self) -> None:
         if self._closed:
             return
         self._rebuild_active = False
-        if isinstance(result, Exception):
-            for area in self._job_areas:
-                row = self._row(area)
-                if row is not None:
-                    row.preparing = False
-                    row.error = str(result)
-                    self._refresh_row(row)
-            self._update_totals()
-            self._set_status(f"No se pudo preparar el lote: {result}", error=True)
-            return
-        for built in result:
-            row = self._row(built.area)
-            if row is None:
-                continue
-            row.pages = built.pages
-            row.pdf = built.pdf
-            row.thumbnail = built.thumbnail
-            row.skipped = built.skipped
-            row.barcode = built.barcode
-            row.error = built.error
-            row.preparing = False
-            row.dirty = False
-            if built.error:
-                row.include = False
-                widgets = self._widgets.get(row.area)
-                if widgets is not None:
-                    widgets["include"].set(False)
-            self._refresh_row(row)
         self._update_totals()
         if any(self._needs_build(row) for row in self.rows):
             self._submit_rebuild()
             return
         skipped = sum(row.skipped for row in self.rows if row.include)
         if skipped:
-            self._set_status(f"Listo con aviso: {skipped} código(s) sin barras")
+            self._set_status(f"Listo con aviso: {skipped} código(s) sin barras", tone="warning")
         else:
-            self._set_status("Listo para imprimir")
+            self._set_status("Listo para imprimir", tone="success")
 
     def _on_include(self, row: AreaPreview, variable: tk.BooleanVar) -> None:
         if self._closed or self.printing or self.mailing:
@@ -520,7 +582,7 @@ class BatchWindow:
         self._submit_rebuild()
 
     # --------------------------------------------------------------- impresora
-    def _refresh_printers(self) -> None:
+    def _refresh_printers(self, notify: bool = False) -> None:
         printers = printing_api.list_printers()
         self.printer_combo.configure(values=printers)
         current = self.printer_var.get().strip()
@@ -537,6 +599,11 @@ class BatchWindow:
                 current = ""
             self.printer_var.set(current)
         self._on_printer()
+        if notify:
+            if printers:
+                self._set_status(f"Impresoras actualizadas ({len(printers)} disponibles)", tone="success")
+            else:
+                self._set_status("No se detectaron impresoras instaladas", tone="warning")
 
     def _on_printer(self) -> None:
         name = self.printer_var.get().strip()
@@ -552,35 +619,46 @@ class BatchWindow:
         if self._closed or self.printing or self.mailing:
             return
         if any(row.preparing for row in self.rows):
-            self._set_status("Esperá a que terminen las vistas previas", error=True)
+            self._set_status("Esperá a que terminen las vistas previas", tone="warning")
             return
         included = [
             row for row in self.rows
             if row.include and not row.error and row.pdf is not None
         ]
         if not included:
-            self._set_status("No hay áreas listas para imprimir", error=True)
+            self._set_status("No hay áreas listas para imprimir", tone="warning")
             return
         printer = self.printer_var.get().strip()
         if not printer:
-            self._set_status("Elegí una impresora", error=True)
+            self._set_status("Elegí una impresora", tone="warning")
             return
         self._mail_request = None
         if self._mail_enabled.get():
             recipient = self._mail_to.get().strip()
             sender = self.cfg.mail_sender.strip()
-            if not self._mail_is_csv or not valid_address(sender) or not valid_address(recipient):
-                self._mail_status.set("Completa la cuenta emisora y Para, o desmarca el envío para imprimir.")
+            mode = self.cfg.mail_mode
+            smtp = smtp_from_config(self.cfg)
+            if not self._mail_is_csv or not valid_address(recipient):
+                self._set_mail_feedback("Completá una dirección válida en «Para» o desmarcá el envío.", tone="error")
                 return
-            if any(row.error for row in self.rows):
-                self._mail_status.set("El CSV no se enviará porque hay áreas con errores de preparación.")
-            else:
-                try:
-                    signature = source_signature(self._mail_source)
-                    self._mail_request = (signature, sender, recipient)
-                    self._mail_status.set(f"Adjunto: {self._mail_source.name}")
-                except OSError:
-                    self._mail_status.set("No se pudo leer el CSV. Solo se realizará la impresión.")
+            if mode == "outlook" and not valid_address(sender):
+                self._set_mail_feedback("Configurá la cuenta emisora de Outlook en «Configurar correo».", tone="error")
+                return
+            if mode == "smtp" and not smtp.is_configured():
+                self._set_mail_feedback("Completá los datos SMTP en «Configurar correo».", tone="error")
+                return
+            if any(row.include and row.error for row in self.rows):
+                self._set_mail_feedback(
+                    "Hay áreas incluidas con error; corregilas o desmarcalas antes de enviar.", tone="error"
+                )
+                return
+            try:
+                signature = source_signature(self._mail_source)
+                self._mail_request = (signature, sender, recipient)
+                self._set_mail_feedback(f"Adjunto listo: {self._mail_source.name} → {recipient}", tone="idle")
+            except OSError:
+                self._set_mail_feedback("No se pudo leer el CSV. Desmarcá el envío para imprimir igual.", tone="error")
+                return
         self._queue = [
             (row.area, row.pdf, max(1, int(row.copies))) for row in included
         ]
@@ -599,7 +677,11 @@ class BatchWindow:
             return
         area, pdf, copies = self._queue[self._index]
         total = len(self._queue)
-        self._set_status(f"Imprimiendo área {area:02d} ({self._index + 1} de {total})…")
+        self._set_status(
+            f"Imprimiendo área {area:02d} ({self._index + 1} de {total})…",
+            tone="progress",
+            progress=(self._index + 1, total),
+        )
         printer = self.printer_var.get().strip()
 
         def work():
@@ -629,26 +711,44 @@ class BatchWindow:
         self._update_totals()
         warning = printing_api.last_orientation_warning
         if self.canceled:
-            self._set_status(
-                f"Impresión cancelada ({self._index} de {len(self._queue)})", error=True
-            )
+            print_text = f"Impresión cancelada ({self._index} de {len(self._queue)})"
+            print_tone: Tone = "warning"
         elif self._errors:
-            self._set_status("No se pudo imprimir: " + " | ".join(self._errors), error=True)
+            print_text = "No se pudo imprimir: " + " | ".join(self._errors)
+            print_tone = "error"
         else:
-            self._set_status(f"Listo: {self._printed_pages} página(s) enviadas")
+            print_text = f"Listo: {self._printed_pages} página(s) enviadas"
+            print_tone = "success"
         if warning:
-            self._set_status(f"{self.status_var.get()} · {warning}", error=True)
+            print_text = f"{print_text} · {warning}"
+            if print_tone != "error":
+                print_tone = "warning"
+        self._set_status(print_text, tone=print_tone)
         request, self._mail_request = self._mail_request, None
         if request is None:
             return
         if self.canceled or self._errors or not self._printed_pages:
-            self._mail_status.set("El CSV no se envió porque la impresión no se completó.")
+            self._set_mail_feedback("El CSV no se envió porque la impresión no se completó.", tone="warning")
             return
         signature, sender, recipient = request
         folder = self.app.config_path.parent
+        mode = self.cfg.mail_mode
+        smtp = smtp_from_config(self.cfg)
         self.mailing = True
         self._update_totals()
-        self._mail_status.set("Entregando CSV a Outlook…")
+        self._set_mail_feedback(f"Enviando CSV a {recipient}…", tone="progress")
+        self._set_status(f"{print_text} · Enviando CSV a {recipient}…", tone="progress", busy=True)
+
+        def on_mail_step(msg: str) -> None:
+            def apply() -> None:
+                if not self._closed and self.mailing:
+                    self._set_mail_feedback(msg, tone="progress")
+
+            try:
+                if not self._closed and self.mailing:
+                    self.window.after(0, apply)
+            except tk.TclError:
+                pass
 
         def done(result) -> None:
             if self._closed:
@@ -657,14 +757,32 @@ class BatchWindow:
             self._mail_enabled.set(False)
             self._update_totals()
             if isinstance(result, (ValueError, RuntimeError)):
-                self._mail_status.set(str(result))
+                self._set_mail_feedback(str(result), tone="error")
+                self._set_status(f"{print_text} · Correo: {result}", tone="error")
             elif isinstance(result, Exception):
-                self._mail_status.set("No se pudo preparar el envío del CSV.")
+                msg = f"No se pudo preparar el envío del CSV ({result})."
+                self._set_mail_feedback(msg, tone="error")
+                self._set_status(f"{print_text} · {msg}", tone="error")
             else:
-                self._mail_status.set(result)
+                tone: Tone = "warning" if "ya se envió" in str(result).lower() else "success"
+                final_tone: Tone = "warning" if (print_tone == "warning" or tone == "warning") else "success"
+                self._set_mail_feedback(str(result), tone=tone)
+                self._set_status(f"{print_text} · {result}", tone=final_tone)
 
         try:
-            self.runner.submit(lambda: send_csv(self._mail_source, signature, sender, recipient, folder), done)
+            self.runner.submit(
+                lambda: send_csv(
+                    self._mail_source,
+                    signature,
+                    sender,
+                    recipient,
+                    folder,
+                    mode=mode,
+                    smtp=smtp,
+                    on_step=on_mail_step,
+                ),
+                done,
+            )
         except RuntimeError as exc:
             done(exc)
 
@@ -683,7 +801,8 @@ class BatchWindow:
         if self._closed:
             return True
         if self.mailing and not silent:
-            self._mail_status.set("Espera a que Outlook confirme el estado del CSV.")
+            self._set_mail_feedback("Esperá a que termine el envío del CSV.", tone="warning")
+            self._set_status("Esperá a que termine el envío del CSV", tone="warning")
             return False
         if self.printing and not silent:
             try:

@@ -1,5 +1,6 @@
 from stocky.print_batch import (
     AreaPreview,
+    barcode_for,
     build_preview,
     copies_for,
     render_thumbnail,
@@ -19,11 +20,11 @@ def test_copias_por_defecto():
     assert copies_for(cfg, 4) == 7
 
 
-def test_codigo_por_defecto_apagado():
+def test_codigo_por_defecto_activado_y_configurable():
     cfg = Config()
-    assert not cfg.barcode_by_area.get(9, False)
-    cfg.barcode_by_area[9] = True
-    assert cfg.barcode_by_area[9]
+    assert barcode_for(cfg, 9) is True
+    cfg.barcode_by_area[9] = False
+    assert barcode_for(cfg, 9) is False
 
 
 def test_total_solo_incluye_filas_listas():

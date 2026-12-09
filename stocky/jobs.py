@@ -99,7 +99,10 @@ class JobRunner:
         try:
             while True:
                 job_id, on_done, value = self._results.get_nowait()
-                if job_id != self._last_submitted or self._closed:
+                with self._condition:
+                    latest = self._last_submitted
+                    closed = self._closed
+                if job_id != latest or closed:
                     continue
                 try:
                     on_done(value)
@@ -108,7 +111,9 @@ class JobRunner:
         except queue.Empty:
             pass
         finally:
-            if not self._closed:
+            with self._condition:
+                closed = self._closed
+            if not closed:
                 self._drain_id = self.root.after(self.DRAIN_MS, self._drain)
             else:
                 self._drain_id = None

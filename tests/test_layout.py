@@ -17,7 +17,7 @@ def test_descripcion_larga_se_envuelve_sin_perder_texto():
     texto = "PRODUCTO CON DESCRIPCION MUY LARGA " * 8
     lineas = wrap_text(texto.strip(), width_mm=60, size=10, family="Segoe UI")
     assert len(lineas) > 1
-    assert "".join(l.text.replace(" ", "") for l in lineas) == texto.strip().replace(" ", "")
+    assert "".join(line.text.replace(" ", "") for line in lineas) == texto.strip().replace(" ", "")
 
 
 def test_pagina_se_llena_y_no_pierde_filas(report_mini):
@@ -159,3 +159,66 @@ def test_no_repite_codigo_en_caso_de_doble_codigo_identico(report_mini):
     doc = build_document(report_mini, 9, Formato())
     # Debe tener únicamente 1 fila, no 3 filas repetidas
     assert len(doc.pages[0].rows) == 1
+
+
+def test_sort_mode_ordena_las_filas():
+    from stocky.models import StockReport
+
+    report = StockReport(
+        dependencia="10 MAIPU",
+        fecha="17/06/2026",
+        hora="10:06:36",
+        rows=[
+            StockRow(9, "ALFA", "00000001", "00200000000001", "ALFA", 5, 5, 5, 5, 100, 0),
+            StockRow(9, "ZETA", "00000002", "00200000000002", "BETA", 10, 10, 10, 10, 500, 0),
+            StockRow(9, "MEDIA", "00000003", "00200000000003", "GAMMA", 2, 2, 2, 2, 300, 0),
+        ],
+    )
+    esperado = {
+        "desc": ["ALFA", "BETA", "GAMMA"],
+        "stock_asc": ["GAMMA", "ALFA", "BETA"],
+        "stock_desc": ["BETA", "ALFA", "GAMMA"],
+        "rubro": ["ALFA", "GAMMA", "BETA"],
+        "precio_desc": ["BETA", "GAMMA", "ALFA"],
+    }
+    for mode, orden_esperado in esperado.items():
+        doc = build_document(report, 9, Formato(sort_mode=mode))
+        assert doc is not None
+        desc_col = next(i for i, col in enumerate(doc.columns) if col.key == "descripcion")
+        obtenido = [row.cells[desc_col].lines[0].text for row in doc.pages[0].rows]
+        assert obtenido == orden_esperado
+
+
+def test_show_checklist_agrega_columna_conteo(report_mini):
+    sin_conteo = build_document(report_mini, 9, Formato(show_checklist=False))
+    assert "conteo" not in [c.key for c in sin_conteo.columns]
+
+    con_conteo = build_document(report_mini, 9, Formato(show_checklist=True))
+    assert con_conteo.columns[-1].key == "conteo"
+    assert con_conteo.columns[-1].header == "CONTEO"
+    assert con_conteo.columns[-1].align == "center"
+    assert all(
+        row.cells[-1].lines[0].text == ""
+        for page in con_conteo.pages
+        for row in page.rows
+    )
+
+
+def test_grupo_sobredimensionado_se_divide_entre_paginas(report_mini):
+    from stocky.ean13 import ean13_check_digit
+
+    alts = [
+        f"0{base}{ean13_check_digit(base)}"
+        for base in (f"75010688{i:04d}" for i in range(30))
+    ]
+    report_mini.rows = [
+        StockRow(9, "X", "00001234", "00200026726766", "ITEM CON MUCHOS ALTS", 1, 1, 1, 1, 100, 0, alts)
+    ]
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    assert doc is not None
+    assert len(doc.pages) > 1
+    assert sum(len(page.rows) for page in doc.pages) == 1 + len(alts)
+    body_height = doc.page_height - 2 * doc.margin - doc.title_h - doc.meta_h - doc.header_h - doc.footer_h
+    assert all(sum(row.height for row in page.rows) <= body_height + 1e-6 for page in doc.pages)
+    assert doc.pages[0].rows[0].cells[0].lines[0].text == "00001234"
+    assert doc.pages[1].rows[0].cells[0].lines[0].text == ""

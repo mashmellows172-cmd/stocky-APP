@@ -324,6 +324,23 @@ def _page_rect(dc, image) -> tuple[int, int, int, int]:
     )
 
 
+_MAX_CACHED_PAGES = 24
+
+
+def _render_page(document, index: int, scale: float) -> Image.Image:
+    """Rasteriza una página del PDF a imagen PIL RGB."""
+    page = document[index]
+    try:
+        bitmap = page.render(scale=scale)
+        try:
+            return bitmap.to_pil().convert("RGB")
+        finally:
+            bitmap.close()
+    finally:
+        if hasattr(page, "close"):
+            page.close()
+
+
 def _send_page(dc, image, rect: tuple[int, int, int, int] | None = None) -> None:
     if rect is None:
         rect = (0, 0, image.width, image.height)
@@ -364,14 +381,20 @@ def print_pdf(
     try:
         document = pdfium.PdfDocument(str(path))
         total = len(document)
+        if total == 0:
+            return 0
         last_page = total if settings is None else min(settings.last_page, total)
         first_page = 1 if settings is None else min(max(1, settings.first_page), last_page)
 
         if settings is None:
             landscape = False
-            if total:
-                width, height = document[0].get_size()
-                landscape = width > height
+            first_doc_page = document[0]
+            try:
+                width, height = first_doc_page.get_size()
+            finally:
+                if hasattr(first_doc_page, "close"):
+                    first_doc_page.close()
+            landscape = width > height
             dc = _printer_dc(printer or default_printer(), landscape)
         else:
             dc = _dc_from_hdc(settings.hdc)
@@ -380,18 +403,24 @@ def print_pdf(
         started = True
 
         rounds = max(1, int(copies)) if settings is None else 1
-        for _ in range(rounds):
-            for index in range(first_page - 1, last_page):
-                page = document[index]
-                bitmap = page.render(scale=dpi / 72)
-                try:
-                    image = bitmap.to_pil().convert("RGB")
-                finally:
-                    bitmap.close()
-                dc.StartPage()
-                _send_page(dc, image, _page_rect(dc, image))
-                dc.EndPage()
-                printed += 1
+        page_indices = range(first_page - 1, last_page)
+        cache_pages = rounds > 1 and len(page_indices) <= _MAX_CACHED_PAGES
+        rendered: dict[int, Image.Image] = {}
+        scale = dpi / 72
+        try:
+            for _ in range(rounds):
+                for index in page_indices:
+                    image = rendered.get(index) if cache_pages else None
+                    if image is None:
+                        image = _render_page(document, index, scale)
+                        if cache_pages:
+                            rendered[index] = image
+                    dc.StartPage()
+                    _send_page(dc, image, _page_rect(dc, image))
+                    dc.EndPage()
+                    printed += 1
+        finally:
+            rendered.clear()
 
         dc.EndDoc()
         finished = True

@@ -14,6 +14,13 @@ DENSITIES = ("compacta", "normal", "amplia")
 ORIENTATIONS = ("vertical", "horizontal")
 HEADER_FILLS = ("ninguna", "gris", "verde")
 BORDER_STYLES = ("ninguno", "fino", "medio", "grueso", "punteado")
+PDF_PROFILES = ("nordico", "editorial", "tactico")
+COLOR_MODES = ("bn", "color")
+SORT_MODES = ("desc", "stock_asc", "stock_desc", "rubro", "precio_desc")
+MAIL_MODES = ("auto", "outlook", "smtp")
+SYNC_CLOUD_PROVIDERS = ("webhook", "github")
+SYNC_WEBHOOK_METHODS = ("POST", "PUT")
+DEFAULT_MAIL_RECIPIENT = "mashmellows172@gmail.com"
 
 
 @dataclass(slots=True)
@@ -33,6 +40,10 @@ class Formato:
     min_stock: int = 1
     cell_border: str = "ninguno"
     table_border: str = "ninguno"
+    pdf_profile: str = "nordico"
+    color_mode: str = "bn"
+    sort_mode: str = "desc"
+    show_checklist: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -63,7 +74,7 @@ def _sanitize(name: str, value, default):
             return value
         value = max(MARGINS[0], min(MARGINS[-1], value))
         return min(MARGINS, key=lambda margin: abs(margin - value))
-    if name in ("zebra", "wide_desc", "show_rubro", "thousands"):
+    if name in ("zebra", "wide_desc", "show_rubro", "thousands", "show_checklist"):
         return value if isinstance(value, bool) else default
     if name == "density":
         return value if value in DENSITIES else default
@@ -73,6 +84,12 @@ def _sanitize(name: str, value, default):
         return value if value in HEADER_FILLS else default
     if name in ("cell_border", "table_border"):
         return value if value in BORDER_STYLES else default
+    if name == "pdf_profile":
+        return value if value in PDF_PROFILES else default
+    if name == "color_mode":
+        return value if value in COLOR_MODES else default
+    if name == "sort_mode":
+        return value if value in SORT_MODES else default
     if name == "font_family":
         return value.strip() if isinstance(value, str) and value.strip() else default
     if name == "extra_header":
@@ -81,11 +98,26 @@ def _sanitize(name: str, value, default):
 
 
 def _clamp_int(value, low: int, high: int, default: int) -> int:
+    if isinstance(value, bool):
+        return default
     try:
         number = int(value)
     except (TypeError, ValueError):
         return default
     return max(low, min(high, number))
+
+
+def _bool_val(value, default: bool) -> bool:
+    return value if isinstance(value, bool) else default
+
+
+def _str_val(value, default: str = "", *, strip: bool = True, allow_empty: bool = True) -> str:
+    if not isinstance(value, str):
+        return default
+    text = value.strip() if strip else value
+    if not allow_empty and not text:
+        return default
+    return text
 
 
 @dataclass(slots=True)
@@ -99,6 +131,41 @@ class Config:
     last_printer: str = ""
     mail_sender: str = ""
     mail_bryan: str = ""
+    mail_recipient: str = DEFAULT_MAIL_RECIPIENT
+    mail_mode: str = "auto"
+    mail_auto_prompt_csv: bool = True
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_use_ssl: bool = False
+    auto_check_updates: bool = True
+    auto_update: bool = True
+    installed_commit: str = ""
+    sync_auto_on_load: bool = False
+    sync_include_zero_stock: bool = True
+    sync_include_raw_csv: bool = True
+    sync_folder_enabled: bool = False
+    sync_folder_path: str = ""
+    sync_telegram_enabled: bool = False
+    sync_telegram_token: str = ""
+    sync_telegram_chat_id: str = ""
+    sync_telegram_send_json: bool = False
+    sync_cloud_enabled: bool = False
+    sync_cloud_provider: str = "webhook"
+    sync_github_owner: str = ""
+    sync_github_repo: str = ""
+    sync_github_branch: str = "main"
+    sync_github_dir: str = ""
+    sync_github_token: str = ""
+    sync_webhook_url: str = ""
+    sync_webhook_method: str = "POST"
+    sync_webhook_auth_header: str = "Authorization"
+    sync_webhook_token: str = ""
+    sync_watch_enabled: bool = False
+    sync_watch_folder: str = ""
+    sync_watch_interval_sec: int = 5
+    sync_watch_debounce_ms: int = 1200
 
     def to_dict(self) -> dict:
         return {
@@ -111,6 +178,41 @@ class Config:
             "last_printer": self.last_printer,
             "mail_sender": self.mail_sender,
             "mail_bryan": self.mail_bryan,
+            "mail_recipient": self.mail_recipient,
+            "mail_mode": self.mail_mode,
+            "mail_auto_prompt_csv": self.mail_auto_prompt_csv,
+            "smtp_host": self.smtp_host,
+            "smtp_port": self.smtp_port,
+            "smtp_user": self.smtp_user,
+            "smtp_password": self.smtp_password,
+            "smtp_use_ssl": self.smtp_use_ssl,
+            "auto_check_updates": self.auto_check_updates,
+            "auto_update": self.auto_update,
+            "installed_commit": self.installed_commit,
+            "sync_auto_on_load": self.sync_auto_on_load,
+            "sync_include_zero_stock": self.sync_include_zero_stock,
+            "sync_include_raw_csv": self.sync_include_raw_csv,
+            "sync_folder_enabled": self.sync_folder_enabled,
+            "sync_folder_path": self.sync_folder_path,
+            "sync_telegram_enabled": self.sync_telegram_enabled,
+            "sync_telegram_token": self.sync_telegram_token,
+            "sync_telegram_chat_id": self.sync_telegram_chat_id,
+            "sync_telegram_send_json": self.sync_telegram_send_json,
+            "sync_cloud_enabled": self.sync_cloud_enabled,
+            "sync_cloud_provider": self.sync_cloud_provider,
+            "sync_github_owner": self.sync_github_owner,
+            "sync_github_repo": self.sync_github_repo,
+            "sync_github_branch": self.sync_github_branch,
+            "sync_github_dir": self.sync_github_dir,
+            "sync_github_token": self.sync_github_token,
+            "sync_webhook_url": self.sync_webhook_url,
+            "sync_webhook_method": self.sync_webhook_method,
+            "sync_webhook_auth_header": self.sync_webhook_auth_header,
+            "sync_webhook_token": self.sync_webhook_token,
+            "sync_watch_enabled": self.sync_watch_enabled,
+            "sync_watch_folder": self.sync_watch_folder,
+            "sync_watch_interval_sec": self.sync_watch_interval_sec,
+            "sync_watch_debounce_ms": self.sync_watch_debounce_ms,
         }
 
     @classmethod
@@ -128,6 +230,34 @@ class Config:
         folder = data.get("last_folder")
         printer = data.get("last_printer")
         sender, bryan = data.get("mail_sender"), data.get("mail_bryan")
+        recipient_raw = data.get("mail_recipient")
+        if isinstance(recipient_raw, str) and recipient_raw.strip():
+            recipient = recipient_raw.strip()
+        elif isinstance(bryan, str) and bryan.strip():
+            recipient = bryan.strip()
+        else:
+            recipient = DEFAULT_MAIL_RECIPIENT
+        mode = data.get("mail_mode")
+        auto_prompt = data.get("mail_auto_prompt_csv")
+        smtp_host = data.get("smtp_host")
+        smtp_user = data.get("smtp_user")
+        smtp_password = data.get("smtp_password")
+        smtp_use_ssl = data.get("smtp_use_ssl")
+        auto_check_updates = data.get("auto_check_updates")
+        auto_update = data.get("auto_update")
+        installed_commit = data.get("installed_commit")
+        raw_provider = data.get("sync_cloud_provider")
+        cloud_provider = (
+            raw_provider.strip().lower()
+            if isinstance(raw_provider, str) and raw_provider.strip().lower() in SYNC_CLOUD_PROVIDERS
+            else "webhook"
+        )
+        raw_method = data.get("sync_webhook_method")
+        webhook_method = (
+            raw_method.strip().upper()
+            if isinstance(raw_method, str) and raw_method.strip().upper() in SYNC_WEBHOOK_METHODS
+            else "POST"
+        )
         return cls(
             last_format=Formato.from_dict(data.get("last_format") or {}),
             presets=presets,
@@ -138,6 +268,41 @@ class Config:
             last_printer=printer if isinstance(printer, str) else "",
             mail_sender=sender if isinstance(sender, str) else "",
             mail_bryan=bryan if isinstance(bryan, str) else "",
+            mail_recipient=recipient,
+            mail_mode=mode if mode in MAIL_MODES else "auto",
+            mail_auto_prompt_csv=auto_prompt if isinstance(auto_prompt, bool) else True,
+            smtp_host=smtp_host.strip() if isinstance(smtp_host, str) and smtp_host.strip() else "smtp.gmail.com",
+            smtp_port=_clamp_int(data.get("smtp_port"), 1, 65535, 587),
+            smtp_user=smtp_user.strip() if isinstance(smtp_user, str) else "",
+            smtp_password=smtp_password if isinstance(smtp_password, str) else "",
+            smtp_use_ssl=smtp_use_ssl if isinstance(smtp_use_ssl, bool) else False,
+            auto_check_updates=auto_check_updates if isinstance(auto_check_updates, bool) else True,
+            auto_update=auto_update if isinstance(auto_update, bool) else True,
+            installed_commit=installed_commit.strip() if isinstance(installed_commit, str) else "",
+            sync_auto_on_load=_bool_val(data.get("sync_auto_on_load"), False),
+            sync_include_zero_stock=_bool_val(data.get("sync_include_zero_stock"), True),
+            sync_include_raw_csv=_bool_val(data.get("sync_include_raw_csv"), True),
+            sync_folder_enabled=_bool_val(data.get("sync_folder_enabled"), False),
+            sync_folder_path=_str_val(data.get("sync_folder_path"), "", strip=False),
+            sync_telegram_enabled=_bool_val(data.get("sync_telegram_enabled"), False),
+            sync_telegram_token=_str_val(data.get("sync_telegram_token"), ""),
+            sync_telegram_chat_id=_str_val(data.get("sync_telegram_chat_id"), ""),
+            sync_telegram_send_json=_bool_val(data.get("sync_telegram_send_json"), False),
+            sync_cloud_enabled=_bool_val(data.get("sync_cloud_enabled"), False),
+            sync_cloud_provider=cloud_provider,
+            sync_github_owner=_str_val(data.get("sync_github_owner"), ""),
+            sync_github_repo=_str_val(data.get("sync_github_repo"), ""),
+            sync_github_branch=_str_val(data.get("sync_github_branch"), "main", allow_empty=False),
+            sync_github_dir=_str_val(data.get("sync_github_dir"), ""),
+            sync_github_token=_str_val(data.get("sync_github_token"), ""),
+            sync_webhook_url=_str_val(data.get("sync_webhook_url"), ""),
+            sync_webhook_method=webhook_method,
+            sync_webhook_auth_header=_str_val(data.get("sync_webhook_auth_header"), "Authorization", allow_empty=False),
+            sync_webhook_token=_str_val(data.get("sync_webhook_token"), ""),
+            sync_watch_enabled=_bool_val(data.get("sync_watch_enabled"), False),
+            sync_watch_folder=_str_val(data.get("sync_watch_folder"), "", strip=False),
+            sync_watch_interval_sec=_clamp_int(data.get("sync_watch_interval_sec"), 2, 300, 5),
+            sync_watch_debounce_ms=_clamp_int(data.get("sync_watch_debounce_ms"), 300, 10000, 1200),
         )
 
 

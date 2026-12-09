@@ -9,8 +9,8 @@ nativa.
 
 - Abre el reporte arrastrándolo sobre `Stocky.exe` (o el acceso directo) o
   pasándolo como argumento: `Stocky.exe "stock 23-10.csv"`.
-- Entiende el formato histórico separado por `|` (CSV en CP1252 o UTF-8) y el
-  reporte en columnas dentro de Excel.
+- Entiende el formato histórico separado por `|` (CSV o `.txt` en CP1252 o
+  UTF-8) y el reporte en columnas dentro de Excel.
 - Muestra **una pestaña por área** con vista previa paginada; solo renderiza las
   páginas visibles.
 - Ajusta fuente, tamaño, densidad, colores, bordes, márgenes, orientación,
@@ -30,6 +30,11 @@ nativa.
   y evita duplicar el envío al mismo destinatario ese día.
 - **Generar todos**: crea un PDF por área marcada en `Stock AAAA-MM-DD`, con
   progreso y cancelación. No genera Excel.
+- **Sincronizar** (`Ctrl+Shift+S`) y **Nube / Sync**: exporta una base
+  normalizada (`stock_actual.csv` y `stock_actual.json`) y la sincroniza sin
+  permisos de administrador hacia una carpeta local/OneDrive/Drive/Dropbox,
+  Telegram Bot, GitHub o Webhook HTTPS, con opción de disparo automático al
+  abrir reportes o al detectar archivos nuevos en una carpeta vigilada.
 
 Los PDFs y Excel se guardan en la carpeta `Stock AAAA-MM-DD` junto al reporte.
 La configuración y los presets viven en `%APPDATA%\Stocky\config.json`.
@@ -80,6 +85,50 @@ python stocky/app.py
 | `stocky/ui.py` | Panel, pestañas, presets, lote y acciones. |
 | `stocky/export.py` | Exportación `.xlsx` del área activa. |
 | `stocky/jobs.py` | Un hilo de trabajo cancelable que entrega en el hilo de Tk. |
+| `stocky/sync_csv.py` | Normalización (`stock_actual.csv`/`.json`), sync carpeta/Telegram/GitHub/Webhook y `FolderWatcher`. |
+| `stocky/sync_ui.py` | Diálogo modal «Sincronización y Nube» (`SyncConfigDialog`). |
+
+## Exportación normalizada y sincronización en la nube
+
+Stocky puede alimentar bases de datos externas, planillas o bots manteniendo
+**cero privilegios de administrador**: no escribe en `HKLM`, no instala
+servicios de Windows, no solicita elevación UAC, no abre puertos en escucha y
+usa únicamente la biblioteca estándar de Python.
+
+### Archivos generados
+
+- **`stock_actual.csv`**: CSV RFC-4180 (UTF-8 con BOM y fin de línea `CRLF`)
+  con 13 columnas normalizadas (`area`, `area_nombre`, `rubro`, `plu`,
+  `codigo_barras`, `codigos_alternativos`, `descripcion`, `un_emp`,
+  `un_despa`, `existencia`, `disponible`, `precio`, `costo`).
+- **`stock_actual.json`**: JSON UTF-8 con `schema_version: 1`, metadatos del
+  reporte (`generated_at`, `source_file`, `dependencia`, `fecha`, `hora`,
+  `item_count`) e `items`.
+- **Copia del CSV original** (opcional): nombre sanitizado sin caracteres de
+  control ni nombres reservados de Windows.
+
+### Canales y seguridad
+
+- **Carpeta local / nube (OneDrive, Google Drive, Dropbox)**: escribe archivos
+  temporales en la misma carpeta, ejecuta `fsync` y reemplaza atómicamente con
+  `os.replace`, evitando lecturas parciales.
+- **Telegram Bot**: envía `stock_actual.csv` (y opcionalmente
+  `stock_actual.json`) mediante `sendDocument` sobre HTTPS. Incluye prueba de
+  conexión (`getMe`/`getChat`) y redacción automática del token en mensajes de
+  error.
+- **GitHub (Contents API)**: crea o actualiza (`GET` + `PUT` con `sha`) los
+  archivos normalizados en el repositorio/rama/carpeta indicados, validando
+  estrictamente propietario, repositorio, rama y ruta remota.
+- **Webhook HTTPS**: envía JSON + CSV (`POST` o `PUT`) con cabecera
+  `X-Stocky-SHA256`. Rechaza URLs no HTTPS (salvo `localhost`, `127.0.0.1` o
+  `[::1]`), rechaza credenciales embebidas (`user:pass@`) y elimina cabeceras
+  sensibles (`Authorization`, `Cookie` o cabecera personalizada) ante
+  redirecciones entre orígenes distintos.
+- **Deduplicación y automatización**: registra el SHA-256 por canal y destino en
+  `%APPDATA%\Stocky\sync\state.json` para omitir envíos repetidos (la acción
+  manual «Sincronizar» fuerza el reenvío). La vigilancia pasiva de carpeta
+  (`FolderWatcher`) sondea `.csv`, `.txt` y `.xlsx` ignorando
+  `stock_actual.csv`, `stock_actual.json` y archivos temporales.
 
 ## Construir el ejecutable
 

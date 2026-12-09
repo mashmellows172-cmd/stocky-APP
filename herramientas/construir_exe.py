@@ -20,14 +20,22 @@ EXE = DIST / "Stocky.exe"
 LEEME = """Stocky - versión portable
 
 1. Copiá Stocky.exe a una carpeta de usuario en Windows 10/11 x64.
-2. Abrilo con doble clic y elegí un reporte .xlsx o .csv. También podés
+2. Abrilo con doble clic y elegí un reporte .xlsx, .csv o .txt. También podés
    arrastrar el reporte sobre Stocky.exe.
-3. Podés usarlo con una cuenta estándar, sin instalar Python, pip, Excel
-   ni bibliotecas adicionales.
+3. Podés usarlo con una cuenta estándar (sin permisos de administrador), sin
+   instalar Python, pip, Excel ni bibliotecas adicionales.
 
-La vista previa, el PDF y la impresión son nativos. La configuración y los
-presets se guardan en %APPDATA%\\Stocky\\config.json.
+Funciones principales:
+- Vista previa paginada, códigos de barras EAN-13, PDF por área y exportación
+  a Excel (.xlsx).
+- Envío del CSV original por Outlook clásico o SMTP (Gmail / servidor propio).
+- Sincronizar (Ctrl+Shift+S) y Nube / Sync: exporta stock_actual.csv y
+  stock_actual.json normalizados hacia carpeta sincronizada (OneDrive/Drive),
+  Telegram Bot, GitHub o Webhook HTTPS, con vigilancia automática de carpeta
+  opcional.
+- Actualizaciones verificadas desde GitHub al iniciar o desde «Actualizaciones».
 
+La configuración y los presets se guardan en %APPDATA%\\Stocky\\config.json.
 Stocky usa la carpeta temporal del usuario para abrir y previsualizar reportes.
 El ejecutable carece de firma digital. En equipos administrados, la política
 de Windows puede limitar la ejecución de aplicaciones portables.

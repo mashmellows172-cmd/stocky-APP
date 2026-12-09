@@ -7,6 +7,8 @@ en el PDF; este módulo solo produce los 95 módulos del estándar.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 L = (
     "0001101", "0011001", "0010011", "0111101", "0100011",
     "0110001", "0101111", "0111011", "0110111", "0001011",
@@ -31,6 +33,7 @@ def _digits(code: str, length: int) -> str:
     return code
 
 
+@lru_cache(maxsize=4096)
 def ean13_check_digit(code12: str) -> str:
     """Dígito verificador de los primeros 12 dígitos de un EAN-13."""
     code12 = _digits(code12, 12)
@@ -45,6 +48,7 @@ def is_valid_ean13(code: str) -> bool:
     return ean13_check_digit(code[:12]) == code[12]
 
 
+@lru_cache(maxsize=4096)
 def gtin14_to_ean13(code14: str) -> str:
     """Convierte un GTIN-14 con cero inicial (o un EAN-13) en EAN-13 válido."""
     if not isinstance(code14, str):
@@ -62,6 +66,7 @@ def gtin14_to_ean13(code14: str) -> str:
     return code13
 
 
+@lru_cache(maxsize=4096)
 def ean13_bits(code: str) -> str:
     """95 módulos ``0``/``1`` del EAN-13, listos para dibujar."""
     if not is_valid_ean13(code):

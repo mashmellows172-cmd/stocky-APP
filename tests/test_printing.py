@@ -168,6 +168,35 @@ def test_copias_compaginadas_repiten_cada_pagina(pdf_mini, monkeypatch):
     assert llamadas.count("startdoc") == 1
 
 
+def test_copias_reutiliza_renderizado_con_tres_copias(pdf_300, monkeypatch):
+    llamadas: list[str] = []
+    rendered_indices: list[int] = []
+    sent_count = 0
+    fake = FakeDc(llamadas)
+    orig_render = printing._render_page
+
+    def spy_render(document, index: int, scale: float):
+        rendered_indices.append(index)
+        return orig_render(document, index, scale)
+
+    def spy_send(dc, img, rect=None):
+        nonlocal sent_count
+        sent_count += 1
+        llamadas.append("page")
+
+    monkeypatch.setattr(printing, "_printer_dc", lambda name, landscape=False: fake)
+    monkeypatch.setattr(printing, "_render_page", spy_render)
+    monkeypatch.setattr(printing, "_send_page", spy_send)
+
+    total = _page_count(pdf_300)
+    assert total <= printing._MAX_CACHED_PAGES
+    assert print_pdf(pdf_300, copies=3) == total * 3
+    assert rendered_indices == list(range(total))
+    assert sent_count == total * 3
+    assert llamadas.count("startdoc") == 1
+    assert llamadas[-1] == "enddoc"
+
+
 def test_orientacion_horizontal_se_pasa_al_dc(report_mini, tmp_path, monkeypatch):
     from stocky.layout import build_document
     from stocky.pdfgen import write_pdf

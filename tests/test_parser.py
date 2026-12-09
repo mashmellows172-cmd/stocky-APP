@@ -254,6 +254,45 @@ def test_csv_sin_pipes_lanza_error(tmp_path):
         read_report(p)
 
 
+def test_lee_reporte_txt_por_read_report(tmp_path):
+    txt_path = tmp_path / "reporte_stock.txt"
+    txt_path.write_text(FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    report = read_report(txt_path)
+    assert report.source == txt_path
+    assert (report.dependencia, report.fecha, report.hora) == ("10 MAIPU", "17/06/2026", "10:06:36")
+    assert len(report.rows) == 3
+    assert report.unknown_lines == 0
+
+    bad_txt = tmp_path / "sin_pipes.txt"
+    bad_txt.write_text("texto plano sin separadores\n", encoding="utf-8")
+    with pytest.raises(ParseError, match="Formato no soportado"):
+        read_report(bad_txt)
+
+
+def test_continuacion_deduplica_codigos_repetidos_y_principal():
+    cont_principal = (
+        " |      |                            |          |00200026726766 |"
+        "                                      |          |          |          |          |           |           |"
+    )
+    cont_otro = (
+        " |      |                            |          |07501068899999 |"
+        "                                      |          |          |          |          |           |           |"
+    )
+    report = parse_rows(
+        [
+            ITEM_26726760,
+            cont_principal,
+            CONT_07501068898989,
+            CONT_07501068898989,
+            cont_otro,
+            cont_otro,
+        ]
+    )
+    assert len(report.rows) == 1
+    assert report.rows[0].barcode == "00200026726766"
+    assert report.rows[0].alt_barcodes == ["07501068898989", "07501068899999"]
+
+
 REAL_CSV = Path(r"C:\Users\victus\Downloads\stock 23-10.csv")
 
 

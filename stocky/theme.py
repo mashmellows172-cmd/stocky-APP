@@ -26,6 +26,14 @@ COLORS = {
     "subdued_text": "#636366",
     "field_border": "#858590",
     "danger_ink": "#B42318",
+    "danger_bg": "#FEF2F2",
+    "success": "#15803D",
+    "success_bg": "#ECFDF5",
+    "warning": "#B45309",
+    "warning_bg": "#FFFBEB",
+    "info": "#005BBF",
+    "info_bg": "#EFF6FF",
+    "banner_border": "#BFDBFE",
 }
 
 FONT_STACK = ["Segoe UI Variable Text", "Segoe UI", "SF Pro Text", "Calibri", "Arial", "Tahoma"]
@@ -74,7 +82,11 @@ def apply(root: tk.Misc) -> None:
         padding=(10, 6),
         font=("Segoe UI Semibold", 9),
     )
-    style.map("Ghost.TButton", background=[("active", COLORS["soft"])])
+    style.map(
+        "Ghost.TButton",
+        background=[("active", COLORS["soft"]), ("disabled", COLORS["panel"])],
+        foreground=[("disabled", COLORS["muted"])],
+    )
 
     style.configure(
         "Area.TCheckbutton",
@@ -273,4 +285,83 @@ def _configure_inspector_styles(style: ttk.Style) -> None:
         foreground=[("disabled", disabled)],
         indicatorbackground=[("disabled", secondary), ("selected", focus), ("pressed", hover), ("active", hover)],
         indicatorforeground=[("disabled", subdued), ("selected", COLORS["accent_ink"])],
+    )
+
+    style.configure(
+        "Stocky.Horizontal.TProgressbar",
+        troughcolor=COLORS["line"],
+        background=COLORS["accent"],
+        bordercolor=COLORS["line"],
+        lightcolor=COLORS["accent"],
+        darkcolor=COLORS["accent"],
+        thickness=6,
+    )
+    style.configure(
+        "TopMenu.TMenubutton",
+        background=secondary,
+        foreground=ink,
+        bordercolor=line,
+        lightcolor=secondary,
+        darkcolor=secondary,
+        arrowcolor=subdued,
+        borderwidth=1,
+        relief="raised",
+        focuscolor=focus,
+        padding=(10, 5),
+        font=("Segoe UI Semibold", 9),
+    )
+    style.map(
+        "TopMenu.TMenubutton",
+        background=[("disabled", secondary), ("pressed", COLORS["grouped_bg"]), ("active", hover)],
+        lightcolor=[("disabled", secondary), ("pressed", COLORS["grouped_bg"]), ("active", hover)],
+        darkcolor=[("disabled", secondary), ("pressed", COLORS["grouped_bg"]), ("active", hover)],
+        foreground=[("disabled", disabled)],
+        arrowcolor=[("disabled", disabled)],
+        bordercolor=[("disabled", line), ("focus", focus)],
+    )
+    style.configure(
+        "Banner.TFrame",
+        background=COLORS["info_bg"],
+        relief="solid",
+        borderwidth=1,
+        bordercolor=COLORS["banner_border"],
+    )
+    style.configure("BannerTitle.TLabel", background=COLORS["info_bg"], foreground=COLORS["slate"], font=bold)
+    style.configure("BannerMeta.TLabel", background=COLORS["info_bg"], foreground=COLORS["info"], font=("Segoe UI", 9))
+    style.configure(
+        "BannerSend.TButton",
+        background=COLORS["accent"],
+        foreground=COLORS["accent_ink"],
+        bordercolor=COLORS["accent"],
+        lightcolor=COLORS["accent"],
+        darkcolor=COLORS["accent"],
+        borderwidth=1,
+        relief="raised",
+        padding=(10, 4),
+        font=("Segoe UI Semibold", 9),
+    )
+    style.map(
+        "BannerSend.TButton",
+        background=[("active", "#0051A8"), ("disabled", "#B4D5FE")],
+        lightcolor=[("active", "#0051A8"), ("disabled", "#B4D5FE")],
+        darkcolor=[("active", "#0051A8"), ("disabled", "#B4D5FE")],
+        bordercolor=[("active", "#0051A8"), ("disabled", "#B4D5FE")],
+        foreground=[("disabled", "#F8FAFC")],
+    )
+    style.configure(
+        "BannerGhost.TButton",
+        background=COLORS["info_bg"],
+        foreground=COLORS["info"],
+        bordercolor=COLORS["banner_border"],
+        lightcolor=COLORS["info_bg"],
+        darkcolor=COLORS["info_bg"],
+        borderwidth=1,
+        relief="raised",
+        padding=(8, 4),
+        font=("Segoe UI Semibold", 9),
+    )
+    style.map(
+        "BannerGhost.TButton",
+        background=[("active", COLORS["selected_wash"]), ("disabled", COLORS["info_bg"])],
+        foreground=[("disabled", COLORS["muted"])],
     )

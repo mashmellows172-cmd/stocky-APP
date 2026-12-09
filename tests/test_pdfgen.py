@@ -109,3 +109,116 @@ def test_pdf_con_barras_tiene_mas_tinta(report_mini, tmp_path):
         tmp_path / "con.pdf",
     )
     assert _tinta(con) > _tinta(sin) * 1.1
+
+
+def test_tres_perfiles_producen_pdfs_validos_y_huella_de_tinta_distinta(report_mini, tmp_path):
+    report_mini.rows.append(
+        StockRow(9, "7881 MEDIANA", "00005555", "00200000005555", "OMEGA", 12, 12, 12, 12, 4500, 0)
+    )
+    inks: dict[str, int] = {}
+    for profile in ("nordico", "editorial", "tactico"):
+        fmt = Formato(
+            pdf_profile=profile,
+            extra_header="TURNO A",
+            min_stock=0,
+            zebra=True,
+            header_fill="gris",
+        )
+        out = write_pdf(_doc(report_mini, fmt), tmp_path / f"{profile}.pdf")
+        doc = pdfium.PdfDocument(str(out))
+        try:
+            assert len(doc) == 1
+            ancho, alto = doc[0].get_size()
+            assert round(ancho) == 612 and round(alto) == 792
+            rgb = doc[0].render(scale=1).to_pil().convert("RGB")
+            assert all(max(p) - min(p) <= 2 for p in rgb.getdata())
+        finally:
+            doc.close()
+
+        texto = _texto(out)
+        for esperado in ("00001234", "07501068898989", "ALFA", "OMEGA", "TURNO A", "10 MAIPU", "Página 1 de 1"):
+            assert esperado in texto
+        inks[profile] = _tinta(out)
+
+    assert len(set(inks.values())) == 3
+    assert inks["tactico"] > inks["nordico"]
+    assert inks["tactico"] > inks["editorial"]
+
+
+def test_checklist_agrega_columna_conteo_y_casillas(report_mini, tmp_path):
+    sin_check = write_pdf(_doc(report_mini, Formato(show_checklist=False)), tmp_path / "sin_check.pdf")
+    con_check = write_pdf(_doc(report_mini, Formato(show_checklist=True)), tmp_path / "con_check.pdf")
+    assert "CONTEO" not in _texto(sin_check)
+    assert "CONTEO" in _texto(con_check)
+    assert _tinta(con_check) > _tinta(sin_check)
+
+    for profile in ("editorial", "tactico"):
+        out = write_pdf(
+            _doc(report_mini, Formato(pdf_profile=profile, show_checklist=True)),
+            tmp_path / f"check_{profile}.pdf",
+        )
+        assert "CONTEO" in _texto(out)
+
+
+def test_sort_mode_stock_asc_ordena_filas_en_pdf(report_mini, tmp_path):
+    report_mini.rows.append(
+        StockRow(9, "7881 MEDIANA", "00005555", "00200000005555", "OMEGA", 12, 12, 12, 12, 4500, 0)
+    )
+    fmt = Formato(sort_mode="stock_asc", min_stock=0)
+    out = write_pdf(_doc(report_mini, fmt), tmp_path / "stock_asc.pdf")
+    texto = _texto(out)
+    assert texto.index("ZETA") < texto.index("ALFA") < texto.index("GAMMA") < texto.index("OMEGA")
+
+
+def test_tactico_con_barras_usa_altura_mayor_y_conserva_texto(report_mini, tmp_path):
+    doc_nordico = build_document(report_mini, 9, Formato(pdf_profile="nordico"), barcode=True)
+    doc_tactico = build_document(report_mini, 9, Formato(pdf_profile="tactico"), barcode=True)
+    assert doc_tactico.barcode_height > doc_nordico.barcode_height
+
+    out_n = write_pdf(doc_nordico, tmp_path / "bar_n.pdf")
+    out_t = write_pdf(doc_tactico, tmp_path / "bar_t.pdf")
+    texto_t = _texto(out_t)
+    assert "00200026726766" in texto_t
+    assert "07501068898989" in texto_t
+    assert _tinta(out_t) > _tinta(out_n)
+
+
+def test_modo_color_genera_pixeles_cromaticos_y_bn_monocromo(report_mini, tmp_path):
+    for profile in ("nordico", "editorial", "tactico"):
+        out_col = write_pdf(
+            _doc(report_mini, Formato(pdf_profile=profile, color_mode="color", extra_header="TURNO A")),
+            tmp_path / f"{profile}_col.pdf",
+        )
+        doc = pdfium.PdfDocument(str(out_col))
+        try:
+            rgb = doc[0].render(scale=1).to_pil().convert("RGB")
+            assert any(max(p) - min(p) > 20 for p in rgb.getdata())
+        finally:
+            doc.close()
+
+
+def test_codigo_de_barras_se_dibuja_encima_del_numero(report_mini, tmp_path, monkeypatch):
+    from stocky.pdfgen import _Writer
+
+    positions: list[tuple[str, float]] = []
+    orig_barcode = _Writer._barcode
+    orig_text = _Writer._cell_text
+
+    def spy_barcode(self, cell, x, y, width, height=6.0):
+        positions.append(("barcode", y))
+        return orig_barcode(self, cell, x, y, width, height)
+
+    def spy_text(self, x, y, width, height, cell):
+        if cell.barcode:
+            positions.append(("text", y))
+        return orig_text(self, x, y, width, height, cell)
+
+    monkeypatch.setattr(_Writer, "_barcode", spy_barcode)
+    monkeypatch.setattr(_Writer, "_cell_text", spy_text)
+
+    doc = build_document(report_mini, 9, Formato(), barcode=True)
+    write_pdf(doc, tmp_path / "orden.pdf")
+    bar_ys = [y for kind, y in positions if kind == "barcode"]
+    txt_ys = [y for kind, y in positions if kind == "text"]
+    assert bar_ys and len(bar_ys) == len(txt_ys)
+    assert all(by < ty for by, ty in zip(bar_ys, txt_ys))

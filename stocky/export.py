@@ -32,10 +32,21 @@ def _sort_key(row: StockRow) -> tuple[str, str]:
     return plain, row.plu
 
 
-def rows_for(report: StockReport, area: int, min_stock: int = 1) -> list[StockRow]:
-    """Ítems del área con stock suficiente, ordenados por descripción."""
+_SORT_KEYS = {
+    "desc": _sort_key,
+    "stock_asc": lambda row: (row.disponible, *_sort_key(row)),
+    "stock_desc": lambda row: (-row.disponible, *_sort_key(row)),
+    "rubro": lambda row: (row.rubro.upper(), *_sort_key(row)),
+    "precio_desc": lambda row: (-row.precio, *_sort_key(row)),
+}
+
+
+def rows_for(
+    report: StockReport, area: int, min_stock: int = 1, sort_mode: str = "desc"
+) -> list[StockRow]:
+    """Ítems del área con stock suficiente, ordenados según el criterio elegido."""
     selected = [row for row in report.rows if row.area == area and row.disponible >= min_stock]
-    return sorted(selected, key=_sort_key)
+    return sorted(selected, key=_SORT_KEYS.get(sort_mode, _sort_key))
 
 
 def _number_format(fmt: Formato) -> str:
@@ -166,7 +177,13 @@ def build_workbook(rows: list[StockRow], area: int, report: StockReport, fmt: Fo
         ws.row_dimensions[current].height = height
         current += 1
 
-        for alt in row.alt_barcodes:
+        primary_barcode = (row.barcode or "").strip()
+        seen_alt: set[str] = {primary_barcode} if primary_barcode else set()
+        for raw_alt in row.alt_barcodes:
+            alt = (raw_alt or "").strip()
+            if not alt or alt in seen_alt:
+                continue
+            seen_alt.add(alt)
             _text(ws, current, 2, alt, alt_font, "center")
             ws.row_dimensions[current].height = alt_height
             current += 1
@@ -200,14 +217,31 @@ def build_workbook(rows: list[StockRow], area: int, report: StockReport, fmt: Fo
 
 
 def write_area_xlsx(report: StockReport, area: int, fmt: Formato, out_dir: Path) -> Path | None:
-    rows = rows_for(report, area, fmt.min_stock)
+    import os
+    from tempfile import NamedTemporaryFile
+
+    rows = rows_for(report, area, fmt.min_stock, sort_mode=fmt.sort_mode)
     if not rows:
         return None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     workbook = build_workbook(rows, area, report, fmt)
     path = out_dir / f"{file_stem(area)}.xlsx"
-    workbook.save(path)
+    tmp_path: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            dir=out_dir,
+            prefix=f".{path.stem}-",
+            suffix=".xlsx.tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+        workbook.save(tmp_path)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
     return path
 
 

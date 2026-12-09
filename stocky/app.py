@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 if __package__ in (None, ""):  # ejecutado como script por el acceso directo
@@ -60,7 +61,7 @@ def _ask_report() -> Path | None:
                 title="Stocky - elegí el reporte de stock",
                 initialdir=init_dir,
                 filetypes=[
-                    ("Reportes de stock", "*.xlsx *.csv"),
+                    ("Reportes de stock", "*.xlsx *.csv *.txt *.tsv"),
                     ("Todos los archivos", "*.*"),
                 ],
             )
@@ -69,6 +70,86 @@ def _ask_report() -> Path | None:
     except Exception:  # sin entorno gráfico: se comporta como antes
         return None
     return Path(name) if name else None
+
+
+def _read_with_progress(path: Path, read_fn):
+    """Lee el reporte en segundo plano; si demora, muestra una barra de carga."""
+    result: dict[str, object] = {}
+    done = threading.Event()
+
+    def worker() -> None:
+        try:
+            result["report"] = read_fn(path)
+        except BaseException as exc:
+            result["error"] = exc
+        finally:
+            done.set()
+
+    thread = threading.Thread(target=worker, name="stocky-load", daemon=True)
+    thread.start()
+    if not done.wait(0.12):
+        _pump_splash(path, done)
+    if "error" in result:
+        raise result["error"]  # type: ignore[misc]
+    return result["report"]
+
+
+def _pump_splash(path: Path, done: threading.Event) -> None:
+    try:
+        from tkinter import Tk, ttk
+
+        splash = Tk()
+        splash.title("Stocky — Abriendo")
+        splash.resizable(False, False)
+        splash.configure(bg="#FFFFFF")
+        splash.attributes("-topmost", True)
+        style = ttk.Style(splash)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure("Splash.TFrame", background="#FFFFFF")
+        style.configure("SplashTitle.TLabel", background="#FFFFFF", foreground="#1C1C1E", font=("Segoe UI Bold", 12))
+        style.configure("SplashMeta.TLabel", background="#FFFFFF", foreground="#636366", font=("Segoe UI", 9))
+        style.configure(
+            "Splash.Horizontal.TProgressbar",
+            troughcolor="#E5E5EA",
+            background="#007AFF",
+            bordercolor="#E5E5EA",
+            lightcolor="#007AFF",
+            darkcolor="#007AFF",
+            thickness=6,
+        )
+        frame = ttk.Frame(splash, style="Splash.TFrame", padding=(24, 18))
+        frame.grid(row=0, column=0, sticky="nsew")
+        ttk.Label(frame, text="⟳ Abriendo y cargando reporte…", style="SplashTitle.TLabel").grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Label(
+            frame,
+            text=f"Leyendo {path.name} y preparando las áreas…",
+            style="SplashMeta.TLabel",
+        ).grid(row=1, column=0, sticky="w", pady=(3, 12))
+        bar = ttk.Progressbar(frame, style="Splash.Horizontal.TProgressbar", mode="indeterminate", length=300)
+        bar.grid(row=2, column=0, sticky="ew")
+        bar.start(12)
+        splash.update_idletasks()
+        w, h = splash.winfo_reqwidth(), splash.winfo_reqheight()
+        x = max(0, (splash.winfo_screenwidth() - w) // 2)
+        y = max(0, (splash.winfo_screenheight() - h) // 2)
+        splash.geometry(f"{w}x{h}+{x}+{y}")
+        try:
+            while not done.is_set():
+                splash.update()
+                done.wait(0.03)
+        finally:
+            try:
+                bar.stop()
+                splash.destroy()
+            except Exception:
+                pass
+    except Exception:
+        done.wait()
 
 
 def main(argv: list[str]) -> int:
@@ -86,7 +167,7 @@ def main(argv: list[str]) -> int:
     from stocky.parser import ParseError, read_report
 
     try:
-        report = read_report(path)
+        report = _read_with_progress(path, read_report)
     except ParseError as error:
         _error(f"{path}: {error}")
         return 1

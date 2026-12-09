@@ -18,6 +18,7 @@ from .models import StockReport, StockRow
 
 _NUMBER = re.compile(r"-?\d+")
 FIELDS = 12  # separadores "|" por línea; 13 campos al partir
+_TEXT_SUFFIXES = (".csv", ".txt", ".tsv")
 _HEADER_MARKERS = (
     "NIVEL DE AGREGACION",
     "DESCRIPCION PRODUCTO",
@@ -31,6 +32,12 @@ class ParseError(Exception):
 
 
 def _last_int(text: str) -> int:
+    if not text:
+        return 0
+    if text.isascii() and (
+        text.isdigit() or (len(text) > 1 and text[0] == "-" and text[1:].isdigit())
+    ):
+        return int(text)
     found = _NUMBER.findall(text)
     return int(found[-1]) if found else 0
 
@@ -42,8 +49,10 @@ def _is_digits(text: str) -> bool:
 def _split(line: str) -> list[str] | None:
     if "|" not in line:
         return None
-    fields = [part.strip() for part in line.split("|")]
-    return fields if len(fields) == FIELDS + 1 else None
+    parts = line.split("|")
+    if len(parts) != FIELDS + 1:
+        return None
+    return [part.strip() for part in parts]
 
 
 def _is_item(fields: list[str]) -> bool:
@@ -71,11 +80,16 @@ def _item(fields: list[str]) -> StockRow:
 
 
 def _is_header_line(line: str) -> bool:
-    if set(line.strip()) <= {"|", "-", " "}:
+    if not line.strip().strip("|- "):
         return True
     if "--------" in line:
         return True
-    return any(marker in line for marker in _HEADER_MARKERS)
+    return (
+        "NIVEL DE AGREGACION" in line
+        or "DESCRIPCION PRODUCTO" in line
+        or "UN. EMP" in line
+        or "E X I S T E N C I A S" in line
+    )
 
 
 _FECHA = re.compile(r"^\s*FECHA\s*:\s*(\d{2}/\d{2}/\d{4})")
@@ -130,18 +144,44 @@ def _looks_like_table(rows: Iterable[Sequence[object]]) -> bool:
     return False
 
 
+def _is_table_row(area: str, plu: str, barcode: str, desc: str) -> bool:
+    return area.isdigit() and 5 <= len(plu) <= 8 and plu.isdigit() and bool(barcode) and bool(desc)
+
+
 def parse_table_rows(rows: Iterable[Sequence[object]]) -> StockReport:
     """Lee una hoja en columnas (B=área, D=PLU, F=descripción, G=stock, H=precio)."""
     report = StockReport()
+    append_row = report.rows.append
+    meta_done = False
     for raw in rows:
-        values = ["" if value is None else str(value).strip() for value in raw]
-        if len(values) < 8:
-            values.extend([""] * (8 - len(values)))
-        _read_metadata("".join(values), report)
-        area, rubro, plu, barcode, desc, disponible, precio = values[1:8]
-        if not (area.isdigit() and 5 <= len(plu) <= 8 and plu.isdigit() and barcode and desc):
-            continue
-        report.rows.append(
+        if not meta_done:
+            values = ["" if value is None else str(value).strip() for value in raw]
+            _read_metadata("".join(values), report)
+            meta_done = bool(report.fecha and report.hora and report.dependencia)
+            if len(values) < 8:
+                values.extend([""] * (8 - len(values)))
+            area, rubro, plu, barcode, desc, disponible, precio = values[1:8]
+            if not _is_table_row(area, plu, barcode, desc):
+                continue
+        else:
+            if (
+                len(raw) < 6
+                or raw[1] is None
+                or raw[3] is None
+                or raw[4] is None
+                or raw[5] is None
+            ):
+                continue
+            area = str(raw[1]).strip()
+            plu = str(raw[3]).strip()
+            barcode = str(raw[4]).strip()
+            desc = str(raw[5]).strip()
+            if not _is_table_row(area, plu, barcode, desc):
+                continue
+            rubro = "" if raw[2] is None else str(raw[2]).strip()
+            disponible = "" if len(raw) <= 6 or raw[6] is None else str(raw[6]).strip()
+            precio = "" if len(raw) <= 7 or raw[7] is None else str(raw[7]).strip()
+        append_row(
             StockRow(
                 area=int(area),
                 rubro=rubro,
@@ -164,28 +204,36 @@ def parse_table_rows(rows: Iterable[Sequence[object]]) -> StockReport:
 
 def parse_rows(lines: Iterable[str]) -> StockReport:
     report = StockReport()
+    rows = report.rows
+    meta_done = False
     for line in lines:
         if "|" not in line:
-            _read_metadata(line, report)
+            if not meta_done:
+                _read_metadata(line, report)
+                meta_done = bool(report.fecha and report.hora and report.dependencia)
             continue
         if _is_header_line(line):
             continue
-        fields = _split(line)
-        if fields is None:
+        parts = line.split("|")
+        if len(parts) != FIELDS + 1:
             # Línea con pipes que no tiene la forma esperada: no se pierde en
             # silencio, se cuenta como desconocida.
             report.unknown_lines += 1
             continue
+        fields = [part.strip() for part in parts]
         if _is_item(fields):
-            report.rows.append(_item(fields))
+            rows.append(_item(fields))
         elif _is_continuation(fields):
-            if report.rows:
-                report.rows[-1].alt_barcodes.append(fields[4])
+            if rows:
+                row = rows[-1]
+                code = fields[4]
+                if code and code != row.barcode and code not in row.alt_barcodes:
+                    row.alt_barcodes.append(code)
             else:
                 report.unknown_lines += 1
         else:
             report.unknown_lines += 1
-    report.rows, report.conflicts = _dedupe(report.rows)
+    report.rows, report.conflicts = _dedupe(rows)
     if not report.rows:
         raise ParseError("El reporte no trae ítems")
     return report
@@ -203,11 +251,11 @@ def _decode_text(raw: bytes) -> str:
 
 def read_report(path: Path) -> StockReport:
     path = Path(path)
-    if path.suffix.lower() == ".csv":
-        lines = _decode_text(path.read_bytes()).splitlines()
-        if not any("|" in line for line in lines):
+    if path.suffix.lower() in _TEXT_SUFFIXES:
+        text = _decode_text(path.read_bytes())
+        if "|" not in text:
             raise ParseError("Formato no soportado: no parece un Listado de existencias")
-        report = parse_rows(lines)
+        report = parse_rows(text.splitlines())
         report.source = path
         return report
 

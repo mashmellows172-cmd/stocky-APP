@@ -33,11 +33,19 @@ jobs:
           }
           git merge-base --is-ancestor HEAD origin/main
           if ($LASTEXITCODE -ne 0) { throw 'La versión debe estar incluida en main.' }
-      - name: Instalar dependencias de compilación
+      - name: Instalar dependencias de compilación y pruebas
         shell: pwsh
         run: |
           $pin = Get-Content requirements-dev.txt | Where-Object { $_ -match '^pyinstaller==' }
-          python -m pip install -r requirements.txt $pin
+          if (-not $pin) { throw 'No se encontró pyinstaller== en requirements-dev.txt.' }
+          python -m pip install -r requirements.txt -r requirements-dev.txt $pin
+      - name: Verificar lint y pruebas antes de empaquetar
+        shell: pwsh
+        run: |
+          python -m ruff check stocky tests conftest.py herramientas
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pytest -q -m "not slow"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Construir y calcular SHA-256
         shell: pwsh
         run: |

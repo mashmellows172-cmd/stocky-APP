@@ -81,6 +81,11 @@ class PreviewCanvas(tk.Canvas):
         self._items: dict[int, int] = {}
         self.loaded_pages: set[int] = set()
         self.bind("<Configure>", self._on_configure)
+        self.bind("<Destroy>", self._on_destroy, add="+")
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            self._close()
 
     # ------------------------------------------------------------------ público
     def set_document(self, pdf: Path, page_count: int) -> None:
@@ -91,7 +96,12 @@ class PreviewCanvas(tk.Canvas):
         if not self._page_count:
             self.configure(scrollregion=(0, 0, 0, 0))
             return
-        self._page_width_pt, self._page_height_pt = self._document[0].get_size()
+        first = self._document[0]
+        try:
+            self._page_width_pt, self._page_height_pt = first.get_size()
+        finally:
+            if hasattr(first, "close"):
+                first.close()
         self._relayout()
 
     def clear(self) -> None:
@@ -199,6 +209,7 @@ class PreviewCanvas(tk.Canvas):
             return
         if index in self.loaded_pages or index >= len(self._document):
             return
+        page = None
         try:
             page = self._document[index]
             bitmap = page.render(scale=self._scale)
@@ -210,6 +221,12 @@ class PreviewCanvas(tk.Canvas):
             # Un fallo de PDFium no debe romper el callback de Tk; la página
             # queda con el rectángulo blanco hasta el próximo refresco.
             return
+        finally:
+            if page is not None and hasattr(page, "close"):
+                try:
+                    page.close()
+                except Exception:
+                    pass
         photo = ImageTk.PhotoImage(image)
         item = self.create_image(
             self._page_x, self._page_y[index], anchor="nw", image=photo, tags=("page",)

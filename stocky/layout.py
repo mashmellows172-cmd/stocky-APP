@@ -29,17 +29,20 @@ FOOTER_H = 6.0
 CELL_PADDING = 1.2
 LINE_FACTOR = 1.15
 BARCODE_HEIGHT = 6.0
+BARCODE_HEIGHT_TACTICAL = 7.2
 BARCODE_GAP = 0.6
 BARCODE_COLUMN_MIN = 32.9
 DENSITY_FACTORS = {"compacta": 1.2, "normal": 1.5, "amplia": 1.8}
 DENSITY_PADDING = {"compacta": 0.8, "normal": 1.2, "amplia": 1.8}
 BASE_WEIGHTS = {"plu": 11.0, "codigo": 17.0, "rubro": 24.0, "descripcion": 44.0,
-                "disponible": 11.0, "precio": 13.0}
+                "disponible": 11.0, "precio": 13.0, "conteo": 11.0}
 WIDE_DESC_WEIGHT = 56.0
 HEADERS = {"plu": "PLU", "codigo": "CÓDIGO", "rubro": "RUBRO",
-           "descripcion": "DESCRIPCIÓN", "disponible": "DISPONIBLE", "precio": "PRECIO"}
+           "descripcion": "DESCRIPCIÓN", "disponible": "DISPONIBLE", "precio": "PRECIO",
+           "conteo": "CONTEO"}
 ALIGNS = {"plu": "center", "codigo": "center", "rubro": "left",
-          "descripcion": "left", "disponible": "right", "precio": "right"}
+          "descripcion": "left", "disponible": "right", "precio": "right",
+          "conteo": "center"}
 
 
 @dataclass(slots=True)
@@ -96,6 +99,7 @@ class Document:
     meta_size: float = 8.5
     barcode_enabled: bool = False
     barcode_skipped: int = 0
+    barcode_height: float = BARCODE_HEIGHT
 
 
 def _mm(points: float) -> float:
@@ -206,6 +210,8 @@ def _columns(fmt: Formato, content_width: float, barcode: bool = False) -> list[
     if fmt.show_rubro:
         keys.append("rubro")
     keys += ["descripcion", "disponible", "precio"]
+    if fmt.show_checklist:
+        keys.append("conteo")
 
     weights = []
     for key in keys:
@@ -236,16 +242,16 @@ def _columns(fmt: Formato, content_width: float, barcode: bool = False) -> list[
     ]
 
 
-def _cell_height(cell: Cell) -> float:
+def _cell_height(cell: Cell, barcode_height: float = BARCODE_HEIGHT) -> float:
     height = sum(_mm(line.size) * LINE_FACTOR for line in cell.lines)
     if cell.barcode:
-        height += BARCODE_GAP + BARCODE_HEIGHT
+        height += BARCODE_GAP + barcode_height
     return height
 
 
-def _row_height(cells: list[Cell], fmt: Formato) -> float:
+def _row_height(cells: list[Cell], fmt: Formato, barcode_height: float = BARCODE_HEIGHT) -> float:
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
-    content = max((_cell_height(cell) for cell in cells), default=0.0)
+    content = max((_cell_height(cell, barcode_height) for cell in cells), default=0.0)
     content += DENSITY_PADDING.get(fmt.density, 1.2)
     return round(max(nominal, content), 3)
 
@@ -254,7 +260,7 @@ def _cells_for(row, columns: list[Column], fmt: Formato,
                barcode: bool = False) -> tuple[list[Cell], int]:
     values = {"plu": row.plu, "codigo": row.barcode, "rubro": row.rubro,
               "descripcion": row.desc, "disponible": _number(row.disponible, fmt),
-              "precio": _number(row.precio, fmt)}
+              "precio": _number(row.precio, fmt), "conteo": ""}
     cells = []
     skipped = 0
     for column in columns:
@@ -275,7 +281,7 @@ def _cells_for(row, columns: list[Column], fmt: Formato,
 
 
 def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool,
-             barcode: bool = False) -> tuple[Row, int]:
+             barcode: bool = False, barcode_height: float = BARCODE_HEIGHT) -> tuple[Row, int]:
     size = float(max(6, fmt.font_size - 2))
     cells = [Cell([TextLine("", size)], column.align) for column in columns]
     code_index = next(index for index, column in enumerate(columns) if column.key == "codigo")
@@ -292,20 +298,21 @@ def _alt_row(alt: str, columns: list[Column], fmt: Formato, zebra: bool,
     nominal = _mm(fmt.font_size) * DENSITY_FACTORS.get(fmt.density, 1.5)
     height = max(_mm(size) * 1.2, nominal * 0.8)
     if code:
-        height = max(height, _cell_height(cells[code_index]) + DENSITY_PADDING.get(fmt.density, 1.2))
+        height = max(height, _cell_height(cells[code_index], barcode_height) + DENSITY_PADDING.get(fmt.density, 1.2))
     return Row(cells=cells, height=round(height, 3), zebra=zebra), skipped
 
 
 def build_document(report: StockReport, area: int, fmt: Formato,
                    barcode: bool = False) -> Document | None:
     """Documento paginado del área, o ``None`` si no hay ítems con stock."""
-    rows = rows_for(report, area, fmt.min_stock)
+    rows = rows_for(report, area, fmt.min_stock, sort_mode=fmt.sort_mode)
     if not rows:
         return None
 
     page_width, page_height = LANDSCAPE if fmt.orientation == "horizontal" else PORTRAIT
     margin = round(fmt.margin_cm * 10.0, 3)
     columns = _columns(fmt, page_width - 2 * margin, barcode)
+    barcode_height = BARCODE_HEIGHT_TACTICAL if barcode and fmt.pdf_profile == "tactico" else BARCODE_HEIGHT
 
     body_height = page_height - 2 * margin - TITLE_H - META_H - HEADER_H - FOOTER_H
     pages: list[Page] = []
@@ -318,7 +325,7 @@ def build_document(report: StockReport, area: int, fmt: Formato,
         skipped += code_skipped
         item = Row(
             cells=cells,
-            height=_row_height(cells, fmt),
+            height=_row_height(cells, fmt, barcode_height),
             zebra=bool(fmt.zebra and position % 2 == 1),
         )
         extras = []
@@ -328,7 +335,7 @@ def build_document(report: StockReport, area: int, fmt: Formato,
             if not clean_alt or clean_alt in seen_codes:
                 continue
             seen_codes.add(clean_alt)
-            extra, alt_skipped = _alt_row(clean_alt, columns, fmt, item.zebra, barcode)
+            extra, alt_skipped = _alt_row(clean_alt, columns, fmt, item.zebra, barcode, barcode_height)
             extras.append(extra)
             skipped += alt_skipped
         group = [item, *extras]
@@ -339,8 +346,17 @@ def build_document(report: StockReport, area: int, fmt: Formato,
             page = Page()
             used = 0.0
 
-        page.rows.extend(group)
-        used += group_height
+        if group_height > body_height and extras:
+            for part in group:
+                if page.rows and used + part.height > body_height:
+                    pages.append(page)
+                    page = Page()
+                    used = 0.0
+                page.rows.append(part)
+                used += part.height
+        else:
+            page.rows.extend(group)
+            used += group_height
 
     if page.rows:
         pages.append(page)
@@ -376,4 +392,5 @@ def build_document(report: StockReport, area: int, fmt: Formato,
         meta_size=8.5,
         barcode_enabled=barcode,
         barcode_skipped=skipped,
+        barcode_height=barcode_height,
     )

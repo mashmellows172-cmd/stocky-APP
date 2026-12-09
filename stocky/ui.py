@@ -13,23 +13,35 @@ import threading
 import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from . import updater
 from .areas import area_name, file_stem, header_label
 from .export import output_dir, write_area_xlsx
+from .feedback import StatusFeedback, Tone
 from .fonts import available_pdf_fonts
 from .jobs import JobRunner
 from .layout import build_document
+from .mail_ui import MailConfigDialog, smtp_from_config
 from .models import StockReport
+from .outlook_csv import (
+    already_sent_today,
+    has_uncertain_claim,
+    send_csv,
+    source_signature,
+    valid_address,
+)
 from .pdfgen import write_pdf
-from .presets import DEFAULT_CONFIG_PATH, Formato, load_config, save_config
+from .presets import DEFAULT_CONFIG_PATH, DEFAULT_MAIL_RECIPIENT, Config, Formato, load_config, save_config
 from .preview import PreviewCanvas
 from .print_batch import BatchWindow, barcode_for
 from .printing import PrintError, ask_print_settings, print_pdf
-from .theme import COLORS, apply as apply_theme
+from .sync_csv import FolderWatcher, SyncSummary, run_sync
+from .sync_ui import SyncConfigDialog
 from .tempfiles import cleanup_stale
-from . import updater
+from .theme import COLORS, apply as apply_theme
 from .ui_state import DEFAULT_AREAS, _miles, initial_selection, resolve_font, status_text
+from .update_ui import UpdateDialog
 
 DENSITIES = {"Compacta": "compacta", "Normal": "normal", "Amplia": "amplia"}
 FILLS = {"Sin color": "ninguna", "Gris": "gris", "Verde": "verde"}
@@ -42,6 +54,15 @@ BORDERS = {
 }
 MARGINS = {"0,8 cm": 0.8, "1,0 cm": 1.0, "1,5 cm": 1.5, "2,0 cm": 2.0}
 ORIENTATIONS = {"Vertical": "vertical", "Horizontal": "horizontal"}
+PDF_PROFILES = {"Nórdico": "nordico", "Bento Editorial": "editorial", "HUD Industrial": "tactico"}
+COLOR_MODES = {"Blanco y negro": "bn", "A color": "color"}
+SORT_MODES = {
+    "Descripción (A–Z)": "desc",
+    "Stock crítico primero": "stock_asc",
+    "Mayor stock primero": "stock_desc",
+    "Por rubro": "rubro",
+    "Mayor precio primero": "precio_desc",
+}
 INSPECTOR_DESTINATIONS = {
     "formato": "Formato",
     "areas": "Áreas",
@@ -71,6 +92,42 @@ def _label(mapping: dict[str, object], value) -> str:
     return next(iter(mapping))
 
 
+class _MenuItemAction:
+    """Adaptador mínimo de un ítem de ``tk.Menu`` con interfaz ``.state()`` / ``.configure()``."""
+
+    def __init__(self, menu: tk.Menu, index: int, on_configure=None) -> None:
+        self._menu = menu
+        self._index = index
+        self._on_configure = on_configure
+
+    def state(self, statespec: list[str] | tuple[str, ...] | None = None) -> tuple[str, ...]:
+        if statespec is not None:
+            disabled = "disabled" in statespec
+            try:
+                self._menu.entryconfigure(self._index, state="disabled" if disabled else "normal")
+            except tk.TclError:
+                pass
+        try:
+            current = str(self._menu.entrycget(self._index, "state"))
+        except tk.TclError:
+            return ()
+        return ("disabled",) if current == "disabled" else ()
+
+    def configure(self, **kwargs) -> None:
+        opts: dict[str, object] = {}
+        if "text" in kwargs:
+            opts["label"] = kwargs["text"]
+        if "state" in kwargs:
+            opts["state"] = kwargs["state"]
+        if opts:
+            try:
+                self._menu.entryconfigure(self._index, **opts)
+            except tk.TclError:
+                pass
+        if self._on_configure is not None:
+            self._on_configure(kwargs)
+
+
 class App:
     def __init__(self, report: StockReport, source: Path, root: tk.Tk) -> None:
         self.report = report
@@ -96,11 +153,14 @@ class App:
         self._printing = False
         self._preview_pending = False
         self._held_status: tuple[str, bool] | None = None
+        self._held_tone: Tone | None = None
         self._preview_seq = 0
         self._status_seq = 0
         self._last_status: tuple[str, bool] = ("Listo", False)
+        self._last_tone: Tone = "idle"
         self._job_seq: dict[int, int] = {}
         self._open_pdf_request: tuple[int, str] | None = None
+        self._print_after_preview: tuple[int, str] | None = None
         self._area_widgets: list[tk.Widget] = []
         self._seq = 0
         self._rebuilding_tabs = False
@@ -112,24 +172,66 @@ class App:
         self._batch_errors: list[str] = []
         self._batch_folder = output_dir(report, self.source)
         self._batch_window: BatchWindow | None = None
+        self._is_frozen = bool(getattr(sys, "frozen", False))
+        self._repo_status: updater.RepoStatus | None = None
+        self._update_dialog: UpdateDialog | None = None
         self._update_release: updater.Release | None = None
         self._update_stage: tuple[Path, str] | None = None
+        self._update_checking = False
         self._update_downloading = False
+        self._update_error = ""
+        self._update_progress: tuple[int, int] | None = None
+        self._mailing = False
+        self._syncing = False
+        self._watcher: FolderWatcher | None = None
+        self._opening_report = False
+        self._closing = False
+        self._csv_banner_dismissed = False
+        self._set_csv_banner_note("")
 
         self._configure_window()
         self.fonts = available_pdf_fonts()
         apply_theme(root)
         self._init_format_vars()
         self._build()
+        self._bind_shortcuts()
         self._update_batch_button()
-        if getattr(sys, "frozen", False):
-            self._check_update()
+        self._refresh_csv_banner()
+        if "PYTEST_CURRENT_TEST" not in os.environ and self.cfg.auto_check_updates:
+            self._check_update(manual=False)
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            self._refresh_watcher()
+            if self.cfg.sync_auto_on_load:
+                self._sync_now(force=False, auto=True)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._schedule()
 
     @property
     def _busy(self) -> bool:
-        return self._batch_active or self._runner.busy
+        return (
+            self._batch_active
+            or self._runner.busy
+            or self._opening_report
+            or self._printing
+            or self._mailing
+            or self._syncing
+            or self._update_downloading
+        )
+
+    def _sync_busy_cursor(self) -> None:
+        busy = (
+            self._batch_active
+            or self._opening_report
+            or self._printing
+            or self._mailing
+            or self._syncing
+            or self._update_downloading
+            or bool(self._job_seq)
+        )
+        try:
+            self.root.configure(cursor="watch" if busy else "")
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------ setup
 
@@ -163,11 +265,12 @@ class App:
 
     def _build(self) -> None:
         self.root.columnconfigure(0, weight=1)
-        self.root.rowconfigure(1, weight=1)
+        self.root.rowconfigure(2, weight=1)
 
         self._build_top()
+        self._build_csv_banner()
         body = ttk.Frame(self.root, padding=(14, 10, 14, 6))
-        body.grid(row=1, column=0, sticky="nsew")
+        body.grid(row=2, column=0, sticky="nsew")
         body.columnconfigure(1, weight=1)
         body.rowconfigure(0, weight=1)
         self._build_sidebar(body)
@@ -181,20 +284,398 @@ class App:
         self._build_bottom()
 
     def _build_top(self) -> None:
-        top = ttk.Frame(self.root, style="Top.TFrame", padding=(16, 12))
+        top = ttk.Frame(self.root, style="Top.TFrame", padding=(16, 10))
         top.grid(row=0, column=0, sticky="ew")
         top.columnconfigure(0, weight=1)
-        ttk.Label(top, text=self.source.name, style="H1.TLabel").grid(row=0, column=0, sticky="w")
+        self._source_title = ttk.Label(top, text=self.source.name, style="H1.TLabel")
+        self._source_title.grid(row=0, column=0, sticky="w")
         self.summary = ttk.Label(top, text=status_text(self.report, self.selection), style="Muted.TLabel")
         self.summary.grid(row=1, column=0, sticky="w", pady=(2, 0))
-        ttk.Button(top, text="Abrir carpeta", style="Ghost.TButton", command=self._open_folder).grid(
-            row=0, column=1, rowspan=2, sticky="e"
+
+        top_actions = ttk.Frame(top, style="Top.TFrame")
+        top_actions.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.open_report_button = ttk.Button(
+            top_actions, text="Abrir reporte", style="Ghost.TButton", command=self._open_report
         )
-        if getattr(sys, "frozen", False):
-            self._update_button = ttk.Button(
-                top, text="Buscar actualizaciones", style="Ghost.TButton", command=self._check_update,
+        self.open_report_button.grid(row=0, column=0, padx=(0, 6))
+        self.sync_button = ttk.Button(
+            top_actions, text="Sincronizar", style="Ghost.TButton", command=self._sync_now
+        )
+        self.sync_button.grid(row=0, column=1, padx=(0, 6))
+        self.top_mail_button = ttk.Button(
+            top_actions, text="Enviar CSV", style="Quick.TButton", command=self._send_csv_now
+        )
+        self.top_mail_button.grid(row=0, column=2, padx=(0, 6))
+
+        self._more_menu = tk.Menu(top_actions, tearoff=0)
+        self._more_menu.add_command(label="Nube / Sync…", command=self._configure_sync)
+        self.sync_config_button = _MenuItemAction(self._more_menu, self._more_menu.index("end"))
+        self._more_menu.add_command(label="Configurar correo…", command=self._configure_mail)
+        self._more_menu.add_command(label="Abrir carpeta de salida", command=self._open_folder)
+        self._folder_button = _MenuItemAction(self._more_menu, self._more_menu.index("end"))
+        self._more_menu.add_separator()
+        self._more_menu.add_command(label="Actualizaciones", command=self._open_update_dialog)
+        self._update_button = _MenuItemAction(
+            self._more_menu,
+            self._more_menu.index("end"),
+            on_configure=self._sync_more_badge,
+        )
+
+        self._more_button = ttk.Menubutton(
+            top_actions, text="Más", style="TopMenu.TMenubutton", menu=self._more_menu
+        )
+        self._more_button.grid(row=0, column=3)
+
+        top_buttons = (
+            self.open_report_button,
+            self.sync_button,
+            self.top_mail_button,
+            self._more_button,
+        )
+        two_row_threshold = 700
+
+        def fit_top_actions(event: tk.Event) -> None:
+            compact = event.width < two_row_threshold
+            for idx, btn in enumerate(top_buttons):
+                r, c = (idx // 2, idx % 2) if compact else (0, idx)
+                padx = (0, 6) if (c < (1 if compact else 3)) else (0, 0)
+                pady = (4, 0) if r else (0, 0)
+                btn.grid_configure(row=r, column=c, padx=padx, pady=pady)
+
+        top.bind("<Configure>", fit_top_actions)
+
+    def _sync_more_badge(self, kwargs: dict[str, object]) -> None:
+        label = str(kwargs.get("text", "") or "")
+        badge = "Más • Act." if (
+            label.startswith("Actualizar")
+            or label.startswith("Actualización")
+            or label.startswith("Lista para")
+        ) else "Más"
+        try:
+            self._more_button.configure(text=badge)
+        except tk.TclError:
+            pass
+
+    def _build_csv_banner(self) -> None:
+        self._csv_banner = ttk.Frame(self.root, style="Banner.TFrame", padding=(12, 5))
+        self._csv_banner.grid(row=1, column=0, sticky="ew", padx=14, pady=(6, 0))
+        self._csv_banner.columnconfigure(2, weight=1)
+
+        habitual = (self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT).strip()
+        self.csv_mail_to = tk.StringVar(master=self.root, value=habitual)
+        self._csv_banner_title = tk.StringVar(master=self.root, value=f"✉ {self.source.name}")
+        self._csv_banner_note = tk.StringVar(master=self.root, value="")
+
+        ttk.Label(
+            self._csv_banner,
+            textvariable=self._csv_banner_title,
+            style="BannerTitle.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=(0, 8))
+
+        ttk.Label(self._csv_banner, text="Para:", style="BannerMeta.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(0, 6)
+        )
+        self._csv_mail_entry = ttk.Entry(self._csv_banner, textvariable=self.csv_mail_to, width=26)
+        self._csv_mail_entry.grid(row=0, column=2, sticky="ew", padx=(0, 8))
+
+        self.csv_send_button = ttk.Button(
+            self._csv_banner, text="Enviar ahora", style="BannerSend.TButton", command=self._send_csv_now
+        )
+        self.csv_send_button.grid(row=0, column=3, padx=(0, 6))
+
+        btn_group = ttk.Frame(self._csv_banner, style="Banner.TFrame")
+        btn_group.grid(row=0, column=4, sticky="e")
+        self._csv_config_button = ttk.Button(
+            btn_group, text="Configurar", style="BannerGhost.TButton", command=self._configure_mail
+        )
+        self._csv_config_button.grid(row=0, column=0, padx=(0, 4))
+        self._csv_disable_button = ttk.Button(
+            btn_group, text="No mostrar", style="BannerGhost.TButton", command=self._disable_csv_auto_banner
+        )
+        self._csv_disable_button.grid(row=0, column=1, padx=(0, 4))
+        self._csv_dismiss_button = ttk.Button(
+            btn_group, text="✕", style="BannerGhost.TButton", command=self._dismiss_csv_banner
+        )
+        self._csv_dismiss_button.grid(row=0, column=2)
+
+        self._csv_banner_note_label = ttk.Label(
+            self._csv_banner, textvariable=self._csv_banner_note, style="BannerMeta.TLabel"
+        )
+        self._csv_banner_note_label.grid(row=1, column=0, columnspan=5, sticky="w", pady=(3, 0))
+        self._csv_banner_note_label.grid_remove()
+
+    def _set_csv_banner_note(self, text: str, color: str | None = None) -> None:
+        self._csv_banner_note.set(text)
+        if color:
+            self._csv_banner_note_label.configure(foreground=color)
+        if text:
+            self._csv_banner_note_label.grid()
+        else:
+            self._csv_banner_note_label.grid_remove()
+
+    def _refresh_csv_banner(self) -> None:
+        is_csv = self.source.suffix.lower() == ".csv"
+        blocked = self._mailing or self._opening_report or self._batch_active or self._printing
+        self._csv_banner_title.set(f"✉ {self.source.name}")
+        try:
+            self.top_mail_button.state(["!disabled"] if is_csv and not blocked else ["disabled"])
+            self.csv_send_button.state(["!disabled"] if is_csv and not blocked else ["disabled"])
+            self._csv_config_button.state(["!disabled"] if not blocked else ["disabled"])
+            self._csv_mail_entry.state(["!disabled"] if is_csv and not blocked else ["disabled"])
+            self._csv_disable_button.state(["!disabled"] if not blocked else ["disabled"])
+            self._csv_dismiss_button.state(["!disabled"] if not blocked else ["disabled"])
+        except tk.TclError:
+            pass
+        if is_csv and self.cfg.mail_auto_prompt_csv and not self._csv_banner_dismissed:
+            recipient = self.csv_mail_to.get().strip() or (
+                self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT
             )
-            self._update_button.grid(row=0, column=2, rowspan=2, sticky="e", padx=(8, 0))
+            if not self.csv_mail_to.get().strip():
+                self.csv_mail_to.set(recipient)
+            if not self._mailing and not self._csv_banner_note.get().strip():
+                self._csv_banner_note_label.grid_remove()
+            self._csv_banner.grid()
+        else:
+            self._csv_banner.grid_remove()
+
+    def _dismiss_csv_banner(self) -> None:
+        self._csv_banner_dismissed = True
+        self._refresh_csv_banner()
+
+    def _disable_csv_auto_banner(self) -> None:
+        self.cfg.mail_auto_prompt_csv = False
+        self._csv_banner_dismissed = True
+        self._save_config()
+        self._refresh_csv_banner()
+        self._set_status("Aviso automático de CSV desactivado (podés usar «Enviar CSV» cuando quieras)", tone="idle")
+
+    def _configure_mail(self) -> bool:
+        previous = (self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT).strip()
+        dialog = MailConfigDialog(self.root, self.cfg, self._save_config)
+        if not dialog.show():
+            return False
+        habitual = (self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT).strip()
+        if not self.csv_mail_to.get().strip() or self.csv_mail_to.get().strip() == previous:
+            self.csv_mail_to.set(habitual)
+        self._refresh_csv_banner()
+        self._set_status(f"Correo configurado · Destino habitual: {habitual}", tone="success")
+        return True
+
+    def _has_enabled_sync_channel(self) -> bool:
+        return bool(
+            self.cfg.sync_folder_enabled
+            or self.cfg.sync_telegram_enabled
+            or self.cfg.sync_cloud_enabled
+        )
+
+    def _refresh_sync_buttons(self) -> None:
+        blocked = self._syncing or self._batch_active or self._printing or self._opening_report
+        state = ["disabled"] if blocked else ["!disabled"]
+        for button in (self.sync_button, self.sync_config_button):
+            try:
+                button.state(state)
+            except tk.TclError:
+                pass
+
+    def _configure_sync(self, *, trigger_if_requested: bool = True) -> bool:
+        if self._syncing:
+            self._set_status("Esperá a que termine la sincronización en curso", tone="warning")
+            return False
+        dialog = SyncConfigDialog(self.root, self.cfg, self._save_config)
+        if not dialog.show():
+            return False
+        self._refresh_watcher()
+        active: list[str] = []
+        if self.cfg.sync_folder_enabled:
+            active.append("Carpeta")
+        if self.cfg.sync_telegram_enabled:
+            active.append("Telegram")
+        if self.cfg.sync_cloud_enabled:
+            active.append("GitHub" if self.cfg.sync_cloud_provider == "github" else "Webhook")
+        if self.cfg.sync_watch_enabled:
+            active.append("Vigilancia")
+        detail = ", ".join(active) if active else "sin canales activos"
+        self._set_status(f"Sincronización configurada ({detail})", tone="success")
+        if trigger_if_requested and dialog.sync_requested:
+            self._sync_now(force=True)
+        return True
+
+    def _sync_now(self, force: bool = True, auto: bool = False) -> None:
+        if self._closing:
+            return
+        if self._syncing:
+            if not auto:
+                self._set_status("Ya hay una sincronización en curso", tone="warning")
+            return
+        if self._batch_active or self._printing or self._opening_report:
+            if not auto:
+                self._set_status("Esperá a que termine el trabajo en curso", tone="warning")
+            return
+        if not self._has_enabled_sync_channel():
+            if auto:
+                return
+            if not self._configure_sync(trigger_if_requested=False):
+                return
+            if not self._has_enabled_sync_channel():
+                self._set_status("Activá al menos un canal en «Nube / Sync» para sincronizar", tone="warning")
+                return
+
+        self._syncing = True
+        self._refresh_sync_buttons()
+        self._sync_busy_cursor()
+        self._set_status(
+            "Sincronización automática en curso…" if auto else "Sincronizando stock…",
+            tone="progress",
+            busy=True,
+        )
+
+        report = self.report
+        source_path = self.source
+        cfg_snapshot = Config.from_dict(self.cfg.to_dict())
+        cfg_dir = self.config_path.parent
+
+        def on_sync_step(text: str, done_steps: int, total_steps: int) -> None:
+            def apply() -> None:
+                if self._closing or not self._syncing:
+                    return
+                if total_steps > 0 and done_steps > 0:
+                    self._set_status(text, tone="progress", progress=(done_steps, total_steps))
+                else:
+                    self._set_status(text, tone="progress", busy=True)
+
+            try:
+                self.root.after(0, apply)
+            except tk.TclError:
+                pass
+
+        def work():
+            return run_sync(
+                report,
+                cfg_snapshot,
+                config_dir=cfg_dir,
+                raw_csv_path=source_path,
+                force=force,
+                on_step=on_sync_step,
+            )
+
+        def done(result) -> None:
+            self._syncing = False
+            self._refresh_sync_buttons()
+            self._sync_busy_cursor()
+            if isinstance(result, Exception):
+                self._set_status(f"Error al sincronizar: {result}", tone="error")
+                return
+            self._report_sync_summary(result, auto=auto)
+
+        self._update_in_background(work, done)
+
+    def _report_sync_summary(self, summary: SyncSummary, *, auto: bool = False) -> None:
+        if not summary.results:
+            self._set_status("No hay canales de sincronización habilitados", tone="warning")
+            return
+        if summary.error_count > 0:
+            err_detail = "; ".join(f"{item.channel}: {item.message}" for item in summary.errors)
+            if summary.sent_count > 0:
+                self._set_status(
+                    f"Sincronización parcial ({summary.sent_count} ok, {summary.error_count} error): {err_detail}",
+                    tone="warning",
+                )
+            else:
+                self._set_status(f"No se pudo sincronizar ({err_detail})", tone="error")
+            return
+        if summary.sent_count == 0 and summary.skipped_count > 0:
+            self._set_status(
+                f"Sin cambios para sincronizar ({summary.item_count} ítems · {summary.sha256[:8]})",
+                tone="idle" if auto else "warning",
+            )
+            return
+        channels = ", ".join(item.channel for item in summary.results if item.ok and not item.skipped)
+        self._set_status(
+            f"Sincronizado ({channels}) · {summary.item_count} ítems · {summary.sha256[:8]}",
+            tone="success",
+        )
+
+    def _refresh_watcher(self) -> None:
+        if self._closing:
+            return
+        watch_folder = (self.cfg.sync_watch_folder or "").strip()
+        if not self.cfg.sync_watch_enabled or not watch_folder:
+            if self._watcher is not None:
+                self._watcher.stop(timeout=2.0)
+                self._watcher = None
+            return
+
+        target_folder = Path(watch_folder)
+        interval = max(0.02, float(self.cfg.sync_watch_interval_sec))
+        debounce = max(0.0, float(self.cfg.sync_watch_debounce_ms) / 1000.0)
+        if (
+            self._watcher is not None
+            and self._watcher.folder == target_folder
+            and self._watcher.interval_sec == interval
+            and self._watcher.debounce_sec == debounce
+            and self._watcher.is_running
+        ):
+            return
+
+        if self._watcher is not None:
+            self._watcher.stop(timeout=2.0)
+            self._watcher = None
+
+        def on_detected(path: Path) -> None:
+            if self._closing:
+                return
+            try:
+                self.root.after(0, lambda p=path: self._on_watched_file(p))
+            except tk.TclError:
+                pass
+
+        watcher = FolderWatcher(
+            target_folder,
+            on_detected,
+            interval_sec=interval,
+            debounce_sec=debounce,
+        )
+        watcher.start()
+        self._watcher = watcher
+
+    def _on_watched_file(self, path: Path, _retry: int = 0) -> None:
+        if self._closing:
+            return
+        target = Path(path)
+        if target.is_symlink() or not target.is_file():
+            return
+        if self._opening_report or self._batch_active or self._printing or self._syncing:
+            if _retry < 20:
+                try:
+                    self.root.after(500, lambda p=target, r=_retry + 1: self._on_watched_file(p, r))
+                except tk.TclError:
+                    pass
+            return
+
+        self._opening_report = True
+        self._set_actions_enabled(False)
+        self._set_status(f"Nuevo archivo detectado: {target.name}…", tone="progress", busy=True)
+
+        def work():
+            from .parser import read_report
+
+            return read_report(target)
+
+        def done(result) -> None:
+            self._opening_report = False
+            self._set_actions_enabled(True)
+            if isinstance(result, Exception):
+                self._set_status(f"Archivo omitido ({target.name}): {result}", tone="warning")
+                return
+            self._apply_new_report(result, target)
+            if (
+                "PYTEST_CURRENT_TEST" not in os.environ
+                and not self.cfg.sync_auto_on_load
+                and self._has_enabled_sync_channel()
+            ):
+                self._sync_now(force=False, auto=True)
+
+        self._update_in_background(work, done)
 
     def _update_in_background(self, work, done) -> None:
         results = queue.SimpleQueue()
@@ -206,54 +687,254 @@ class App:
                 results.put(error)
 
         def poll() -> None:
+            if self._closing:
+                return
             try:
                 result = results.get_nowait()
             except queue.Empty:
-                self.root.after(100, poll)
+                try:
+                    self.root.after(100, poll)
+                except tk.TclError:
+                    pass
                 return
-            done(result)
+            if not self._closing:
+                done(result)
 
         threading.Thread(target=worker, daemon=True).start()
-        self.root.after(100, poll)
+        try:
+            self.root.after(100, poll)
+        except tk.TclError:
+            pass
 
-    def _check_update(self) -> None:
-        self._update_button.configure(text="Buscando…", state="disabled")
+    def _refresh_update_dialog(self) -> None:
+        dialog = self._update_dialog
+        if dialog is not None:
+            try:
+                if dialog.window.winfo_exists():
+                    dialog.refresh_from_app()
+                    return
+            except tk.TclError:
+                pass
+            self._update_dialog = None
+
+    def _open_update_dialog(self) -> None:
+        if self._update_dialog is not None:
+            try:
+                if self._update_dialog.window.winfo_exists():
+                    self._update_dialog.refresh_from_app()
+                    self._update_dialog.window.lift()
+                    self._update_dialog.window.focus_force()
+                    return
+            except tk.TclError:
+                self._update_dialog = None
+        self._update_dialog = UpdateDialog(self)
+        if self._repo_status is None and not self._update_checking:
+            self._check_update(manual=False)
+
+    def _check_update(self, manual: bool = False) -> None:
+        if self._update_checking or self._update_downloading:
+            return
+        self._update_checking = True
+        self._update_error = ""
+        try:
+            self._update_button.configure(text="Buscando…", state="disabled")
+        except tk.TclError:
+            pass
+        if manual and not self._mailing and not self._printing and not self._batch_active:
+            self._set_status("Consultando actualizaciones en GitHub…", tone="progress", busy=True)
+        self._refresh_update_dialog()
+
+        project_root = Path(__file__).resolve().parents[1]
+        local_commit = self.cfg.installed_commit
+        frozen = self._is_frozen
+
+        def work():
+            return updater.check_repo_status(
+                current=updater.VERSION,
+                local_commit=local_commit,
+                project_root=project_root,
+                frozen=frozen,
+            )
 
         def done(result) -> None:
-            if isinstance(result, updater.Release):
-                self._update_release = result
-                self._update_button.configure(
-                    text=f"Actualizar al cerrar · {result.tag}", command=self._download_update, state="normal",
-                )
-            else:
-                self._update_button.configure(
-                    text="Reintentar actualización" if isinstance(result, Exception) else f"Stocky {updater.VERSION}",
-                    state="normal",
-                )
+            self._update_checking = False
+            if isinstance(result, Exception):
+                self._update_error = str(result)
+                try:
+                    self._update_button.configure(text="Reintentar actualización", state="normal")
+                except tk.TclError:
+                    pass
+                if manual:
+                    self._set_status(f"Error al buscar actualizaciones: {result}", tone="error")
+                self._refresh_update_dialog()
+                return
 
-        self._update_in_background(updater.check_release, done)
+            status: updater.RepoStatus = result
+            self._repo_status = status
+            self._update_release = status.release
+            if status.local_commit and status.local_commit != self.cfg.installed_commit:
+                self.cfg.installed_commit = status.local_commit
+                self._save_config()
 
-    def _download_update(self) -> None:
+            try:
+                if status.release is not None:
+                    self._update_button.configure(text=f"Actualizar · {status.release.tag}", state="normal")
+                elif status.update_available:
+                    self._update_button.configure(text="Actualización en GitHub", state="normal")
+                else:
+                    self._update_button.configure(text=f"Stocky {updater.VERSION}", state="normal")
+            except tk.TclError:
+                pass
+
+            if manual:
+                if status.update_available:
+                    self._set_status("Hay una actualización disponible en GitHub", tone="warning")
+                else:
+                    self._set_status(f"Stocky está al día (v{updater.VERSION})", tone="success")
+
+            self._refresh_update_dialog()
+            if (
+                status.update_available
+                and self.cfg.auto_update
+                and self._is_frozen
+                and self._update_stage is None
+                and status.release is not None
+            ):
+                self._download_update()
+
+        self._update_in_background(work, done)
+
+    def _apply_update_now(self, relaunch: bool = True) -> None:
+        if self._update_downloading or self._update_checking:
+            return
+        if self._is_frozen:
+            if self._update_stage is not None and self._update_release is not None:
+                if self._printing or self._batch_active or self._mailing:
+                    self._set_status("Esperá a que termine el trabajo en curso antes de reiniciar", tone="warning")
+                    return
+                stage, running_hash = self._update_stage
+                try:
+                    updater.schedule_install(
+                        Path(sys.executable).resolve(),
+                        stage,
+                        self._update_release,
+                        running_hash,
+                        relaunch=relaunch,
+                        relaunch_arg=str(self.source) if self.source.exists() else "",
+                    )
+                except OSError as error:
+                    self._set_status(f"No se pudo programar la actualización: {error}", tone="error")
+                    messagebox.showerror("Actualizar Stocky", str(error), parent=self.root)
+                    return
+                self._update_stage = None
+                self._on_close()
+                return
+            self._download_update(relaunch_after=relaunch)
+            return
+
+        # Modo código fuente / Git
+        if self._printing or self._batch_active or self._mailing:
+            self._set_status("Esperá a que termine el trabajo en curso antes de actualizar", tone="warning")
+            return
+        project_root = Path(__file__).resolve().parents[1]
+        remote_commit = self._repo_status.remote_commit if self._repo_status else ""
+        self._update_downloading = True
+        self._update_error = ""
+        self._update_progress = None
+        self._sync_busy_cursor()
+        self._set_status("Actualizando código fuente desde GitHub…", tone="progress", busy=True)
+        self._refresh_update_dialog()
+
+        def work() -> str:
+            return updater.update_source_from_repo(project_root, remote_commit=remote_commit)
+
+        def done(result) -> None:
+            self._update_downloading = False
+            self._sync_busy_cursor()
+            if isinstance(result, Exception):
+                self._update_error = str(result)
+                self._set_status(f"No se pudo actualizar desde GitHub: {result}", tone="error")
+                self._refresh_update_dialog()
+                return
+            if isinstance(result, str) and result:
+                self.cfg.installed_commit = result
+                self._save_config()
+            self._set_status("Código actualizado desde GitHub", tone="success")
+            self._refresh_update_dialog()
+            if relaunch:
+                try:
+                    updater.relaunch_source_app(project_root, self.source if self.source.exists() else None)
+                    self._on_close()
+                except Exception as exc:
+                    self._set_status(f"Actualizado, pero no se pudo reiniciar automáticamente: {exc}", tone="warning")
+
+        self._update_in_background(work, done)
+
+    def _download_update(self, relaunch_after: bool = False) -> None:
         release = self._update_release
         if release is None or self._update_downloading:
             return
         target = Path(sys.executable).resolve()
         self._update_downloading = True
-        self._update_button.configure(text="Descargando…", state="disabled")
+        self._update_error = ""
+        self._update_progress = (0, release.size)
+        self._sync_busy_cursor()
+        try:
+            self._update_button.configure(text="Descargando…", state="disabled")
+        except tk.TclError:
+            pass
+        self._set_status(
+            f"Descargando actualización {release.tag}…",
+            tone="progress",
+            progress=(0, release.size),
+        )
+        self._refresh_update_dialog()
+
+        def on_progress(done_bytes: int, total_bytes: int) -> None:
+            def apply() -> None:
+                if self._closing or not self._update_downloading:
+                    return
+                self._update_progress = (done_bytes, total_bytes)
+                self._set_status(
+                    f"Descargando {release.tag}…",
+                    tone="progress",
+                    progress=(done_bytes, total_bytes),
+                )
+                self._refresh_update_dialog()
+
+            try:
+                self.root.after(0, apply)
+            except tk.TclError:
+                pass
 
         def work() -> tuple[Path, str]:
             with target.open("rb") as stream:
                 running_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-            return updater.download_release(release, target), running_hash
+            return updater.download_release(release, target, on_progress=on_progress), running_hash
 
         def done(result) -> None:
             self._update_downloading = False
+            self._update_progress = None
+            self._sync_busy_cursor()
             if isinstance(result, Exception):
-                self._update_button.configure(text="Reintentar descarga", state="normal")
+                self._update_error = str(result)
+                try:
+                    self._update_button.configure(text="Reintentar descarga", state="normal")
+                except tk.TclError:
+                    pass
+                self._set_status(f"No se pudo descargar la actualización: {result}", tone="error")
+                self._refresh_update_dialog()
                 messagebox.showwarning("Actualizar Stocky", str(result), parent=self.root)
             else:
                 self._update_stage = result
-                self._update_button.configure(text="Lista para aplicar al cerrar")
+                try:
+                    self._update_button.configure(text="Lista para aplicar al cerrar", state="normal")
+                except tk.TclError:
+                    pass
+                self._set_status(f"Actualización {release.tag} lista para aplicar al cerrar", tone="success")
+                self._refresh_update_dialog()
+                if relaunch_after:
+                    self._apply_update_now(relaunch=True)
 
         self._update_in_background(work, done)
 
@@ -434,7 +1115,10 @@ class App:
         count = len(self.selection)
         self.quick_areas_button.configure(text=f"{count} {'área' if count == 1 else 'áreas'}")
         if self._inspector_destination == "formato":
-            meta = f"{self.v_density.get()} · {self.v_orientation.get()}"
+            meta = (
+                f"{self.v_profile.get()} ({self.v_color_mode.get()}) · "
+                f"{self.v_density.get()} · {self.v_orientation.get()}"
+            )
         elif self._inspector_destination == "areas":
             meta = f"{count} de {len(self.area_vars)} seleccionadas"
         else:
@@ -449,6 +1133,9 @@ class App:
         self.v_size = tk.IntVar(value=self.fmt.font_size)
         self.v_title = tk.IntVar(value=self.fmt.title_size)
         self.v_density = tk.StringVar(value=_label(DENSITIES, self.fmt.density))
+        self.v_profile = tk.StringVar(value=_label(PDF_PROFILES, self.fmt.pdf_profile))
+        self.v_color_mode = tk.StringVar(value=_label(COLOR_MODES, self.fmt.color_mode))
+        self.v_sort = tk.StringVar(value=_label(SORT_MODES, self.fmt.sort_mode))
         self.v_zebra = tk.BooleanVar(value=self.fmt.zebra)
         self.v_fill = tk.StringVar(value=_label(FILLS, self.fmt.header_fill))
         self.v_cell_border = tk.StringVar(value=_label(BORDERS, self.fmt.cell_border))
@@ -457,6 +1144,7 @@ class App:
         self.v_orientation = tk.StringVar(value=_label(ORIENTATIONS, self.fmt.orientation))
         self.v_wide = tk.BooleanVar(value=self.fmt.wide_desc)
         self.v_rubro = tk.BooleanVar(value=self.fmt.show_rubro)
+        self.v_checklist = tk.BooleanVar(value=self.fmt.show_checklist)
         self.v_thousands = tk.BooleanVar(value=self.fmt.thousands)
         self.v_extra = tk.StringVar(value=self.fmt.extra_header)
 
@@ -465,6 +1153,9 @@ class App:
             self.v_size,
             self.v_title,
             self.v_density,
+            self.v_profile,
+            self.v_color_mode,
+            self.v_sort,
             self.v_zebra,
             self.v_fill,
             self.v_cell_border,
@@ -473,6 +1164,7 @@ class App:
             self.v_orientation,
             self.v_wide,
             self.v_rubro,
+            self.v_checklist,
             self.v_thousands,
             self.v_extra,
         ):
@@ -502,6 +1194,9 @@ class App:
             ("Encabezado extra", ttk.Entry(typography, textvariable=self.v_extra)),
         )
         table_fields = (
+            ("Perfil gráfico", self._summary_selector(table, self.v_profile, PDF_PROFILES)),
+            ("Modo cromático", self._summary_selector(table, self.v_color_mode, COLOR_MODES)),
+            ("Ordenar ítems", ttk.Combobox(table, textvariable=self.v_sort, values=list(SORT_MODES), state="readonly")),
             ("Densidad", self._summary_selector(table, self.v_density, DENSITIES)),
             ("Color del encabezado", ttk.Combobox(table, textvariable=self.v_fill, values=list(FILLS), state="readonly")),
             ("Líneas de celdas", ttk.Combobox(table, textvariable=self.v_cell_border, values=list(BORDERS), state="readonly")),
@@ -521,6 +1216,7 @@ class App:
             ("Filas alternadas", self.v_zebra),
             ("Descripción ancha", self.v_wide),
             ("Mostrar rubro", self.v_rubro),
+            ("Casilla de conteo [ ]", self.v_checklist),
             ("Separador de miles", self.v_thousands),
         ), start=len(table_fields) * 2):
             ttk.Checkbutton(table, text=label, variable=variable, style="Row.TCheckbutton").grid(
@@ -541,6 +1237,7 @@ class App:
                 body.grid_remove()
 
     def _build_areas_inspector(self, parent: ttk.Frame) -> None:
+        self._areas_panel = parent
         toolbar = self._area_toolbar
         toolbar.columnconfigure((0, 1), weight=1)
         ttk.Label(toolbar, text="Buscar número o nombre", style="InspectorMeta.TLabel").grid(
@@ -549,16 +1246,34 @@ class App:
         self.v_area_filter = tk.StringVar()
         self._area_search = ttk.Entry(toolbar, textvariable=self.v_area_filter, style="Search.TEntry")
         self._area_search.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 6))
-        self._area_widgets.append(self._area_search)
+        self._area_toolbar_widgets: list[tk.Widget] = [self._area_search]
         for column, (label, action) in enumerate((("Todas", self._select_all), ("Las de siempre", self._select_default))):
             button = ttk.Button(toolbar, text=label, style="Quick.TButton", command=action)
             button.grid(row=2, column=column, sticky="ew", padx=(4 if column else 0, 0))
-            self._area_widgets.append(button)
+            self._area_toolbar_widgets.append(button)
 
         self.area_vars: dict[int, tk.BooleanVar] = {}
         self._area_rows: dict[int, ttk.Frame] = {}
+        self._area_empty = ttk.Frame(parent, style="Inspector.TFrame", padding=(0, 8))
+        self._area_empty.columnconfigure(0, weight=1)
+        ttk.Label(self._area_empty, text="Sin áreas coincidentes", style="InspectorMeta.TLabel").grid(row=0, column=0)
+        clear_search = ttk.Button(
+            self._area_empty, text="Limpiar búsqueda", style="Ghost.TButton", command=lambda: self.v_area_filter.set(""),
+        )
+        clear_search.grid(row=1, column=0, pady=(4, 0))
+        self._area_toolbar_widgets.append(clear_search)
+        self._populate_areas_inspector()
+        self.v_area_filter.trace_add("write", self._filter_area_rows)
+        self._filter_area_rows()
+
+    def _populate_areas_inspector(self) -> None:
+        for row in self._area_rows.values():
+            row.destroy()
+        self._area_rows.clear()
+        self.area_vars.clear()
+        self._area_widgets = list(self._area_toolbar_widgets)
         for index, (area, count) in enumerate(self.report.areas().items()):
-            row = ttk.Frame(parent, style="Inspector.TFrame")
+            row = ttk.Frame(self._areas_panel, style="Inspector.TFrame")
             row.grid(row=index, column=0, sticky="ew", pady=(0, 2))
             row.columnconfigure(1, weight=1)
             self._area_rows[area] = row
@@ -576,17 +1291,6 @@ class App:
             quantity.grid(row=0, column=2, sticky="e")
             for label in (name, quantity):
                 label.bind("<Button-1>", lambda _event, button=check: button.invoke())
-
-        self._area_empty = ttk.Frame(parent, style="Inspector.TFrame", padding=(0, 8))
-        self._area_empty.columnconfigure(0, weight=1)
-        ttk.Label(self._area_empty, text="Sin áreas coincidentes", style="InspectorMeta.TLabel").grid(row=0, column=0)
-        clear_search = ttk.Button(
-            self._area_empty, text="Limpiar búsqueda", style="Ghost.TButton", command=lambda: self.v_area_filter.set(""),
-        )
-        clear_search.grid(row=1, column=0, pady=(4, 0))
-        self._area_widgets.append(clear_search)
-        self.v_area_filter.trace_add("write", self._filter_area_rows)
-        self._filter_area_rows()
 
     def _filter_area_rows(self, *_) -> None:
         query = self.v_area_filter.get().strip().casefold()
@@ -624,12 +1328,18 @@ class App:
             ttk.Label(host, text="Sin presets guardados", style="InspectorMeta.TLabel").grid(row=0, column=0, sticky="w")
             return
         for row, name in enumerate(sorted(self.cfg.presets, key=str.casefold)):
-            label = ttk.Label(host, text=name, style="Sidebar.TLabel", wraplength=130)
-            label.grid(row=row, column=0, sticky="ew", padx=(0, 6), pady=3)
+            label = ttk.Label(host, text=name, style="Sidebar.TLabel", wraplength=110)
+            label.grid(row=row, column=0, sticky="ew", padx=(0, 4), pady=3)
             label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(1, event.width)))
             ttk.Button(
                 host, text="Aplicar", style="Quick.TButton", command=lambda preset=name: self._apply_preset(preset),
-            ).grid(row=row, column=1, sticky="e", pady=3)
+            ).grid(row=row, column=1, sticky="e", padx=(0, 3), pady=3)
+            ttk.Button(
+                host, text="✎", style="Quick.TButton", command=lambda preset=name: self._rename_preset(preset),
+            ).grid(row=row, column=2, sticky="e", padx=(0, 3), pady=3)
+            ttk.Button(
+                host, text="✕", style="Quick.TButton", command=lambda preset=name: self._delete_preset(preset),
+            ).grid(row=row, column=3, sticky="e", pady=3)
 
     def _field(self, parent: ttk.Frame, row: int, text: str, widget: tk.Widget) -> int:
         ttk.Label(parent, text=text, style="Sidebar.TLabel").grid(
@@ -647,10 +1357,11 @@ class App:
     def _build_bottom(self) -> None:
         inset, gap = 16, 8
         bottom = ttk.Frame(self.root, style="Bottom.TFrame", padding=(inset, 10))
-        bottom.grid(row=2, column=0, sticky="ew")
+        bottom.grid(row=3, column=0, sticky="ew")
         bottom.columnconfigure(0, weight=1)
-        self.status_render = ttk.Label(bottom, text="Listo", style="Bottom.TLabel")
-        self.status_render.grid(row=0, column=0, sticky="w")
+        self._feedback = StatusFeedback(bottom, initial_text="Listo", show_history_button=True)
+        self._feedback.widget().grid(row=0, column=0, sticky="ew", padx=(0, 12))
+        self.status_render = self._feedback.label
         self.open_button = ttk.Button(bottom, text="Abrir PDF", style="Ghost.TButton", command=self._open_pdf)
         self.excel_button = ttk.Button(
             bottom, text="Guardar Excel", style="Ghost.TButton", command=self._save_excel
@@ -677,20 +1388,44 @@ class App:
 
     def _set_actions_enabled(self, enabled: bool, include_generate: bool = True) -> None:
         state = ["!disabled"] if enabled else ["disabled"]
+        sync_state = ["!disabled"] if (enabled and not self._syncing) else ["disabled"]
         for button in (
+            self.open_report_button,
+            self._folder_button,
             self.open_button,
             self.excel_button,
             self.print_button,
             self.batch_print_button,
         ):
-            button.state(state)
+            try:
+                button.state(state)
+            except tk.TclError:
+                pass
+        for button in (self.sync_button, self.sync_config_button):
+            try:
+                button.state(sync_state)
+            except tk.TclError:
+                pass
         for widget in self._area_widgets:
-            widget.state(state)
+            try:
+                widget.state(state)
+            except tk.TclError:
+                pass
         if include_generate:
-            self.generate_button.state(state)
+            try:
+                self.generate_button.state(state)
+            except tk.TclError:
+                pass
+        self._refresh_csv_banner()
+        self._sync_busy_cursor()
 
     def _update_batch_button(self) -> None:
-        enabled = bool(self.selection) and not self._batch_active and not self._printing
+        enabled = (
+            bool(self.selection)
+            and not self._batch_active
+            and not self._printing
+            and not self._opening_report
+        )
         self.batch_print_button.state(["!disabled"] if enabled else ["disabled"])
 
     # -------------------------------------------------------------- utilidades
@@ -702,10 +1437,20 @@ class App:
         hover.bind("<Enter>", lambda _event: canvas.bind_all("<MouseWheel>", scroll))
         hover.bind("<Leave>", lambda _event: canvas.unbind_all("<MouseWheel>"))
 
-    def _set_status(self, text: str, error: bool = False) -> None:
+    def _set_status(
+        self,
+        text: str,
+        error: bool = False,
+        *,
+        tone: Tone | None = None,
+        progress: tuple[int, int] | None = None,
+        busy: bool = False,
+    ) -> None:
         self._status_seq += 1
-        self._last_status = (text, error)
-        self.status_render.configure(text=text, foreground=COLORS["danger"] if error else COLORS["muted"])
+        resolved_tone: Tone = tone if tone is not None else ("error" if error else "idle")
+        self._last_tone = resolved_tone
+        self._last_status = (text, resolved_tone == "error")
+        self._feedback.set(text, tone=resolved_tone, progress=progress, busy=busy)
 
     def _sync_format(self) -> None:
         def as_int(variable: tk.IntVar, fallback: int) -> int:
@@ -718,6 +1463,9 @@ class App:
         self.fmt.font_size = max(8, min(16, as_int(self.v_size, self.fmt.font_size)))
         self.fmt.title_size = max(8, min(24, as_int(self.v_title, self.fmt.title_size)))
         self.fmt.density = DENSITIES.get(self.v_density.get(), "normal")
+        self.fmt.pdf_profile = PDF_PROFILES.get(self.v_profile.get(), "nordico")
+        self.fmt.color_mode = COLOR_MODES.get(self.v_color_mode.get(), "bn")
+        self.fmt.sort_mode = SORT_MODES.get(self.v_sort.get(), "desc")
         self.fmt.zebra = bool(self.v_zebra.get())
         self.fmt.header_fill = FILLS.get(self.v_fill.get(), "gris")
         self.fmt.cell_border = BORDERS.get(self.v_cell_border.get(), "ninguno")
@@ -726,6 +1474,7 @@ class App:
         self.fmt.orientation = ORIENTATIONS.get(self.v_orientation.get(), "vertical")
         self.fmt.wide_desc = bool(self.v_wide.get())
         self.fmt.show_rubro = bool(self.v_rubro.get())
+        self.fmt.show_checklist = bool(self.v_checklist.get())
         self.fmt.thousands = bool(self.v_thousands.get())
         self.fmt.extra_header = self.v_extra.get().strip()
 
@@ -736,6 +1485,9 @@ class App:
             self.v_size.set(self.fmt.font_size)
             self.v_title.set(self.fmt.title_size)
             self.v_density.set(_label(DENSITIES, self.fmt.density))
+            self.v_profile.set(_label(PDF_PROFILES, self.fmt.pdf_profile))
+            self.v_color_mode.set(_label(COLOR_MODES, self.fmt.color_mode))
+            self.v_sort.set(_label(SORT_MODES, self.fmt.sort_mode))
             self.v_zebra.set(self.fmt.zebra)
             self.v_fill.set(_label(FILLS, self.fmt.header_fill))
             self.v_cell_border.set(_label(BORDERS, self.fmt.cell_border))
@@ -744,6 +1496,7 @@ class App:
             self.v_orientation.set(_label(ORIENTATIONS, self.fmt.orientation))
             self.v_wide.set(self.fmt.wide_desc)
             self.v_rubro.set(self.fmt.show_rubro)
+            self.v_checklist.set(self.fmt.show_checklist)
             self.v_thousands.set(self.fmt.thousands)
             self.v_extra.set(self.fmt.extra_header)
         finally:
@@ -854,6 +1607,7 @@ class App:
         if area != self.current_area:
             self.current_area = area
             self._open_pdf_request = None
+            self._print_after_preview = None
             self._refresh_preview()
 
     # ------------------------------------------------------------- vista previa
@@ -862,7 +1616,8 @@ class App:
         if self._loading_format:
             return
         self._open_pdf_request = None
-        if self._batch_active or self._printing:
+        self._print_after_preview = None
+        if self._batch_active or self._printing or self._opening_report:
             # El cambio no se pierde: se refresca cuando termine el trabajo.
             self._preview_pending = True
             return
@@ -888,6 +1643,7 @@ class App:
             return
         self._preview_pending = True
         self._held_status = self._last_status
+        self._held_tone = self._last_tone
         self._schedule()
 
     def _fmt_hash(self, area: int) -> str:
@@ -900,14 +1656,16 @@ class App:
 
     def _refresh_preview(self) -> None:
         self._cancel_scheduled()
-        if self._batch_active or self._printing:
+        if self._batch_active or self._printing or self._opening_report:
             self._preview_pending = True
             return
         self._preview_pending = False
         self._sync_format()
         if not self.selection:
             self._held_status = None
-            self._set_status("Marca al menos un área para ver la vista previa")
+            self._held_tone = None
+            if not self._mailing and not self._syncing:
+                self._set_status("Marca al menos un área para ver la vista previa", tone="warning")
             return
         if self.current_area not in self.selection:
             self.current_area = self.selection[0]
@@ -915,6 +1673,7 @@ class App:
         fmt_hash = self._fmt_hash(area)
         state = self._previews.get(area)
         if state is not None and state.fmt_hash == fmt_hash and state.pdf.is_file():
+            self._preview_seq = self._status_seq
             self._show_preview_status(area, state)
             self._open_requested_pdf(area, state)
             return
@@ -926,8 +1685,10 @@ class App:
         # Solo el último trabajo enviado puede entregar su resultado.
         self._job_seq = {area: seq}
         path = self.temp_dir / f"area-{area:02d}-{seq}.pdf"
-        self._set_status(f"Actualizando el área {area:02d}…")
-        self._preview_seq = self._status_seq
+        self._sync_busy_cursor()
+        if not self._mailing and not self._syncing:
+            self._set_status(f"Actualizando el área {area:02d}…", tone="progress", busy=True)
+            self._preview_seq = self._status_seq
 
         def work():
             document = build_document(self.report, area, fmt, barcode)
@@ -966,15 +1727,20 @@ class App:
     def _on_preview(self, result) -> None:
         if isinstance(result, Exception):
             self._open_pdf_request = None
+            self._print_after_preview = None
             self._job_seq.clear()
             self._held_status = None
-            self._set_status(f"No se pudo generar la vista previa: {result}", error=True)
+            self._held_tone = None
+            self._sync_busy_cursor()
+            if not self._mailing and not self._syncing:
+                self._set_status(f"No se pudo generar la vista previa: {result}", tone="error")
             return
         area, document, pdf, pages, fmt_hash, seq = result
         self._sync_format()
         if self._job_seq.get(area) != seq or area != self.current_area or fmt_hash != self._fmt_hash(area):
             if self._job_seq.get(area) == seq:
                 self._job_seq.pop(area)
+            self._sync_busy_cursor()
             try:
                 pdf.unlink(missing_ok=True)
             except OSError:
@@ -983,20 +1749,26 @@ class App:
         canvas = self._canvases.get(area)
         if document is None:
             self._open_pdf_request = None
+            self._print_after_preview = None
             self._held_status = None
+            self._held_tone = None
             if self._job_seq.get(area) == seq:
                 self._job_seq.pop(area, None)
             self._previews.pop(area, None)
             if canvas is not None:
                 canvas.clear()
             self._drop_old_pdfs(area)
-            self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
+            self._sync_busy_cursor()
+            if not self._mailing and not self._syncing:
+                self._set_status(f"El área {area:02d} no tiene ítems con stock", tone="warning")
             return
         if canvas is None:
             self._held_status = None
+            self._held_tone = None
             if self._job_seq.get(area) == seq:
                 self._job_seq.pop(area, None)
             self._drop_old_pdfs(area)
+            self._sync_busy_cursor()
             return
         if self._job_seq.get(area) == seq:
             self._job_seq.pop(area, None)
@@ -1004,23 +1776,34 @@ class App:
         state = PreviewState(pdf=pdf, pages=pages, fmt_hash=fmt_hash, canvas=canvas)
         self._previews[area] = state
         self._drop_old_pdfs(area, keep=pdf)
+        self._sync_busy_cursor()
         if area == self.current_area:
             self._show_preview_status(area, state)
             self._open_requested_pdf(area, state)
+            if self._print_after_preview == (area, fmt_hash):
+                self._print_after_preview = None
+                self._print()
 
     def _show_preview_status(self, area: int, state: PreviewState) -> None:
+        if self._mailing or self._syncing:
+            return
         if self._held_status is not None:
             text, error = self._held_status
+            held_tone = self._held_tone
             self._held_status = None
+            self._held_tone = None
             # Solo se restaura si nadie escribió un mensaje más nuevo mientras
             # tanto; el «Actualizando…» del propio refresco sí se puede pisar.
             if self._status_seq == self._preview_seq:
-                self._set_status(text, error=error)
+                if held_tone is not None:
+                    self._set_status(text, tone=held_tone)
+                else:
+                    self._set_status(text, error=error)
             return
         pages = state.pages
-        self._set_status(
-            f"Área {area:02d} · {pages} página{'s' if pages != 1 else ''} · {header_label(area)}"
-        )
+        text = f"Área {area:02d} · {pages} página{'s' if pages != 1 else ''} · {header_label(area)}"
+        tone: Tone = "warning" if self._font_notice.get() else "success"
+        self._set_status(text, tone=tone)
 
     # ------------------------------------------------------------------ preset
 
@@ -1030,11 +1813,62 @@ class App:
             return
         self._sync_format()
         name = name.strip()
+        if name in self.cfg.presets:
+            if not messagebox.askyesno(
+                "Sobrescribir preset",
+                f"Ya existe un preset llamado «{name}».\n\n¿Querés reemplazarlo?",
+                parent=self.root,
+            ):
+                return
         self.cfg.presets[name] = Formato.from_dict(self.fmt.to_dict())
         self._refresh_presets_inspector()
         self._update_ui_summary()
         self._save_config()
-        self._set_status(f"Preset «{name}» guardado")
+        self._set_status(f"Preset «{name}» guardado", tone="success")
+
+    def _rename_preset(self, old_name: str) -> None:
+        preset = self.cfg.presets.get(old_name)
+        if preset is None:
+            return
+        new_name = simpledialog.askstring(
+            "Renombrar preset",
+            f"Nuevo nombre para «{old_name}»:",
+            initialvalue=old_name,
+            parent=self.root,
+        )
+        if not new_name or not new_name.strip():
+            return
+        new_name = new_name.strip()
+        if new_name == old_name:
+            return
+        if new_name in self.cfg.presets:
+            if not messagebox.askyesno(
+                "Sobrescribir preset",
+                f"Ya existe un preset llamado «{new_name}».\n\n¿Querés reemplazarlo?",
+                parent=self.root,
+            ):
+                return
+        self.cfg.presets.pop(old_name, None)
+        self.cfg.presets[new_name] = preset
+        self._refresh_presets_inspector()
+        self._update_ui_summary()
+        self._save_config()
+        self._set_status(f"Preset renombrado a «{new_name}»", tone="success")
+
+    def _delete_preset(self, name: str) -> None:
+        if name not in self.cfg.presets:
+            return
+        if not messagebox.askyesno(
+            "Eliminar preset",
+            f"¿Querés eliminar el preset «{name}»?",
+            parent=self.root,
+        ):
+            return
+        self.cfg.presets.pop(name, None)
+        self._refresh_presets_inspector()
+        self._update_ui_summary()
+        self._save_config()
+        self._set_status(f"Preset «{name}» eliminado", tone="warning")
 
     def _apply_preset(self, name: str) -> None:
         preset = self.cfg.presets.get(name)
@@ -1042,28 +1876,250 @@ class App:
             return
         self.fmt = Formato.from_dict(preset.to_dict())
         self._load_vars_from_format()
-        self._set_status(f"Preset «{name}» aplicado")
+        tone: Tone = "warning" if self._font_notice.get() else "success"
+        self._set_status(f"Preset «{name}» aplicado", tone=tone)
         self._schedule()
 
     def _reset_format(self) -> None:
         self.fmt = Formato()
         self._load_vars_from_format()
-        self._set_status("Formato restablecido")
+        self._set_status("Formato restablecido", tone="success")
         self._schedule()
 
     # ----------------------------------------------------------------- acciones
+
+    def _bind_shortcuts(self) -> None:
+        self.root.bind("<Control-o>", lambda _e: self._open_report())
+        self.root.bind("<Control-O>", lambda _e: self._open_report())
+        self.root.bind("<Control-p>", lambda _e: self._print())
+        self.root.bind("<Control-P>", lambda _e: self._print_batch())
+        self.root.bind("<Control-s>", lambda _e: self._save_excel())
+        self.root.bind("<Control-S>", lambda _e: self._save_excel())
+        self.root.bind("<Control-Shift-S>", lambda _e: self._sync_now())
+        self.root.bind("<Control-Shift-s>", lambda _e: self._sync_now())
+        self.root.bind("<Control-g>", lambda _e: self._generate_all())
+        self.root.bind("<Control-G>", lambda _e: self._generate_all())
+        self.root.bind("<Control-m>", lambda _e: self._send_csv_now())
+        self.root.bind("<Control-M>", lambda _e: self._send_csv_now())
+        self.root.bind("<F5>", lambda _e: self._force_refresh_preview())
+
+    def _force_refresh_preview(self) -> None:
+        if self._batch_active or self._printing or self._opening_report:
+            return
+        self._previews.pop(self.current_area, None)
+        self._refresh_preview()
+
+    def _open_report(self) -> None:
+        if self._batch_active or self._printing or self._opening_report or self._mailing:
+            self._set_status("Esperá a que termine el trabajo en curso antes de abrir otro reporte", tone="warning")
+            return
+        selected = filedialog.askopenfilename(
+            parent=self.root,
+            title="Stocky - elegí el reporte de stock",
+            initialdir=str(self.source.parent) if self.source.parent.exists() else None,
+            filetypes=[("Reportes de stock", "*.xlsx *.csv *.txt *.tsv"), ("Todos los archivos", "*.*")],
+        )
+        if not selected:
+            return
+        new_path = Path(selected)
+        self._opening_report = True
+        self._set_actions_enabled(False)
+        self._set_status(f"Cargando {new_path.name}…", tone="progress", busy=True)
+
+        def work():
+            from .parser import read_report
+
+            return read_report(new_path)
+
+        def done(result) -> None:
+            self._opening_report = False
+            self._set_actions_enabled(True)
+            if isinstance(result, Exception):
+                self._set_status(f"No se pudo abrir {new_path.name}: {result}", tone="error")
+                messagebox.showerror("Abrir reporte", f"No se pudo leer {new_path.name}:\n\n{result}", parent=self.root)
+                return
+            self._apply_new_report(result, new_path)
+
+        self._update_in_background(work, done)
+
+    def _apply_new_report(self, report: StockReport, source: Path) -> None:
+        self._cancel_scheduled()
+        self._job_seq.clear()
+        self._open_pdf_request = None
+        self._print_after_preview = None
+        self._held_status = None
+        self._held_tone = None
+        for area, canvas in list(self._canvases.items()):
+            try:
+                canvas.clear()
+            except tk.TclError:
+                pass
+            self._drop_old_pdfs(area)
+        self._canvases.clear()
+        self._previews.clear()
+        self._rebuilding_tabs = True
+        try:
+            for frame in list(self._tabs.values()):
+                try:
+                    self.notebook.forget(frame)
+                except tk.TclError:
+                    pass
+                try:
+                    frame.destroy()
+                except tk.TclError:
+                    pass
+            self._tabs.clear()
+            self._area_of_tab.clear()
+        finally:
+            self._rebuilding_tabs = False
+
+        self.report = report
+        self.source = Path(source)
+        self._batch_folder = output_dir(report, self.source)
+        self.selection = initial_selection(sorted(report.areas()), self.cfg.last_areas)
+        areas = sorted(report.areas())
+        self.current_area = self.selection[0] if self.selection else (areas[0] if areas else 0)
+        self._csv_banner_dismissed = False
+        self._set_csv_banner_note("")
+
+        self.root.title(f"Stocky - {self.report.fecha or self.source.stem}")
+        self._source_title.configure(text=self.source.name)
+        self.summary.configure(text=status_text(self.report, self.selection))
+        self._populate_areas_inspector()
+        self.v_area_filter.set("")
+        self._filter_area_rows()
+        self._rebuild_tabs()
+        self._update_ui_summary()
+        self._update_batch_button()
+        self._refresh_csv_banner()
+        self._set_status(f"Reporte cargado: {self.source.name}", tone="success")
+        self._held_status = self._last_status
+        self._held_tone = "success"
+        self._schedule()
+        if "PYTEST_CURRENT_TEST" not in os.environ:
+            self._refresh_watcher()
+            if self.cfg.sync_auto_on_load:
+                self._sync_now(force=False, auto=True)
+
+    def _send_csv_now(self) -> None:
+        if self._batch_active or self._printing or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso", tone="warning")
+            return
+        if self._mailing:
+            self._set_status("Ya hay un envío de correo en curso", tone="warning")
+            return
+        if self.source.suffix.lower() != ".csv":
+            self._set_status("El envío por correo solo está disponible para archivos .csv", tone="warning")
+            return
+
+        recipient = self.csv_mail_to.get().strip()
+        if not valid_address(recipient):
+            self._set_csv_banner_note("Ingresá una dirección de correo válida en «Para».", COLORS["danger_ink"])
+            self._set_status("Dirección de destino inválida", tone="error")
+            return
+
+        sender = self.cfg.mail_sender.strip()
+        mode = self.cfg.mail_mode
+        smtp = smtp_from_config(self.cfg)
+        if mode == "outlook" and not valid_address(sender):
+            if not self._configure_mail():
+                return
+            sender = self.cfg.mail_sender.strip()
+        elif mode == "smtp" and not smtp.is_configured():
+            if not self._configure_mail():
+                return
+            smtp = smtp_from_config(self.cfg)
+
+        try:
+            signature = source_signature(self.source)
+        except OSError as error:
+            self._set_status(f"No se pudo leer el CSV: {error}", tone="error")
+            return
+
+        force = False
+        if already_sent_today(self.source, recipient, self.config_path.parent):
+            if not messagebox.askyesno(
+                "CSV ya enviado",
+                f"Este archivo CSV ya se envió hoy a {recipient}.\n\n¿Querés enviarlo nuevamente?",
+                parent=self.root,
+            ):
+                self._set_status("Envío cancelado (ya se envió hoy)", tone="warning")
+                return
+            force = True
+        elif has_uncertain_claim(self.source, recipient, self.config_path.parent):
+            if not messagebox.askyesno(
+                "Envío anterior sin confirmar",
+                f"Hubo un intento previo hoy para {recipient} cuyo resultado no pudo confirmarse.\n\n"
+                "Verificá tu Bandeja de salida/Enviados. ¿Querés reintentar el envío ahora?",
+                parent=self.root,
+            ):
+                self._set_status("Envío cancelado hasta verificar Bandeja de salida", tone="warning")
+                return
+            force = True
+
+        self._mailing = True
+        self._refresh_csv_banner()
+        self._sync_busy_cursor()
+        self._set_csv_banner_note(f"Enviando {self.source.name} a {recipient}…", COLORS["info"])
+        self._set_status(f"Enviando CSV a {recipient}…", tone="progress", busy=True)
+
+        source_path = self.source
+        cfg_dir = self.config_path.parent
+
+        def on_step(step_msg: str) -> None:
+            def apply() -> None:
+                if self._closing or not self._mailing:
+                    return
+                self._set_csv_banner_note(step_msg, COLORS["info"])
+                self._set_status(step_msg, tone="progress", busy=True)
+
+            try:
+                self.root.after(0, apply)
+            except tk.TclError:
+                pass
+
+        def work():
+            return send_csv(
+                source_path,
+                signature,
+                sender,
+                recipient,
+                cfg_dir,
+                mode=mode,
+                smtp=smtp,
+                force=force,
+                on_step=on_step,
+            )
+
+        def done(result) -> None:
+            self._mailing = False
+            self._refresh_csv_banner()
+            self._sync_busy_cursor()
+            if isinstance(result, Exception):
+                msg = str(result)
+                self._set_csv_banner_note(msg, COLORS["danger_ink"])
+                self._set_status(f"No se pudo enviar el CSV: {msg}", tone="error")
+            else:
+                msg = str(result)
+                tone: Tone = "warning" if "ya se envió" in msg.lower() else "success"
+                color = COLORS["warning"] if tone == "warning" else COLORS["success"]
+                self._set_csv_banner_note(msg, color)
+                self._set_status(msg, tone=tone)
+
+        self._update_in_background(work, done)
 
     def _open_folder(self) -> None:
         folder = output_dir(self.report, self.source)
         try:
             folder.mkdir(parents=True, exist_ok=True)
             os.startfile(str(folder))
+            self._set_status(f"Carpeta abierta: {folder.name}", tone="success")
         except OSError as error:
-            self._set_status(f"No se pudo abrir la carpeta: {error}", error=True)
+            self._set_status(f"No se pudo abrir la carpeta: {error}", tone="error")
 
     def _open_pdf(self) -> None:
-        if self._printing or self._batch_active or not self.selection:
-            self._set_status("Selecciona un área y espera a que termine el trabajo en curso", error=True)
+        if self._printing or self._batch_active or self._opening_report or not self.selection:
+            self._set_status("Seleccioná un área y esperá a que termine el trabajo en curso", tone="warning")
             return
         self._sync_format()
         area = self.current_area if self.current_area in self.selection else self.selection[0]
@@ -1076,47 +2132,55 @@ class App:
         self._open_pdf_request = None
         try:
             os.startfile(str(state.pdf))
+            self._set_status(f"PDF abierto (Área {area:02d})", tone="success")
         except OSError as error:
-            self._set_status(f"No se pudo abrir el PDF: {error}", error=True)
+            self._set_status(f"No se pudo abrir el PDF: {error}", tone="error")
 
     def _save_excel(self) -> None:
-        if self._batch_active or self._printing:
-            self._set_status("Esperá a que termine el trabajo en curso", error=True)
+        if self._batch_active or self._printing or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso", tone="warning")
             return
         self._sync_format()
         if not self.selection:
-            self._set_status("Marca al menos un área para guardar el Excel", error=True)
+            self._set_status("Marcá al menos un área para guardar el Excel", tone="warning")
             return
         area = self.current_area
         folder = output_dir(self.report, self.source)
+        self._set_status(f"Generando Excel del área {area:02d}…", tone="progress", busy=True)
+        try:
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
         try:
             path = write_area_xlsx(self.report, area, self.fmt, folder)
         except Exception as error:
-            self._set_status(f"No se pudo guardar el Excel: {error}", error=True)
+            self._set_status(f"No se pudo guardar el Excel: {error}", tone="error")
             return
         if path is None:
-            self._set_status(f"El área {area:02d} no tiene ítems con stock", error=True)
+            self._set_status(f"El área {area:02d} no tiene ítems con stock", tone="warning")
             return
-        self._set_status(f"Excel guardado en {path}")
+        self._set_status(f"Excel guardado en {path}", tone="success")
 
     def _print(self) -> None:
-        if self._batch_active:
-            self._set_status("Esperá a que termine la generación o cancelala", error=True)
+        if self._batch_active or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso o cancelalo", tone="warning")
             return
         if self._printing:
-            self._set_status("Ya hay una impresión en curso", error=True)
+            self._set_status("Ya hay una impresión en curso", tone="warning")
             return
         if not self.selection:
-            self._set_status("Marca al menos un área para imprimir", error=True)
+            self._set_status("Marcá al menos un área para imprimir", tone="warning")
             return
         area = self.current_area
         state = self._previews.get(area)
         if state is None:
-            self._set_status("Todavía no hay PDF de esta área", error=True)
+            self._set_status("Todavía no hay PDF de esta área", tone="warning")
             return
         self._sync_format()
-        if state.fmt_hash != self._fmt_hash(area):
-            self._set_status("El formato cambió; actualizando la vista previa…")
+        current_hash = self._fmt_hash(area)
+        if state.fmt_hash != current_hash:
+            self._print_after_preview = (area, current_hash)
+            self._set_status("El formato cambió; actualizando la vista previa antes de imprimir…", tone="progress", busy=True)
             self._refresh_preview()
             return
         try:
@@ -1126,15 +2190,15 @@ class App:
         try:
             settings = ask_print_settings(state.pages, owner)
         except PrintError as error:
-            self._set_status(f"No se pudo imprimir: {error}", error=True)
+            self._set_status(f"No se pudo imprimir: {error}", tone="error")
             self._schedule_after_job()
             return
         if settings is None:
-            self._set_status("Impresión cancelada")
+            self._set_status("Impresión cancelada", tone="warning")
             self._schedule_after_job()
             return
 
-        self._set_status(f"Preparando el área {area:02d} para imprimir…")
+        self._set_status(f"Preparando el área {area:02d} para imprimir…", tone="progress", busy=True)
         self._printing = True
         self._job_seq.clear()  # la impresión suplanta cualquier preview en vuelo
         self._set_actions_enabled(False)
@@ -1147,12 +2211,13 @@ class App:
             self._set_actions_enabled(True)
             settings.release()
             if isinstance(result, Exception):
-                self._set_status(f"No se pudo imprimir: {result}", error=True)
+                self._set_status(f"No se pudo imprimir: {result}", tone="error")
             else:
                 printed_area, printed = result
                 self._set_status(
                     f"Área {printed_area:02d} enviada a la impresora"
-                    + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
+                    + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else ""),
+                    tone="success",
                 )
             # También cubre un debounce que ya estaba armado antes de imprimir.
             self._schedule_after_job()
@@ -1163,19 +2228,19 @@ class App:
             self._printing = False
             self._set_actions_enabled(True)
             settings.release()
-            self._set_status(f"No se pudo imprimir: {error}", error=True)
+            self._set_status(f"No se pudo imprimir: {error}", tone="error")
             self._schedule_after_job()
 
     def _print_batch(self) -> None:
-        if self._batch_active:
-            self._set_status("Esperá a que termine la generación o cancelala", error=True)
+        if self._batch_active or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso o cancelalo", tone="warning")
             return
         if self._printing:
-            self._set_status("Ya hay una impresión en curso", error=True)
+            self._set_status("Ya hay una impresión en curso", tone="warning")
             return
         self._sync_format()
         if not self.selection:
-            self._set_status("Marca al menos un área para imprimir", error=True)
+            self._set_status("Marcá al menos un área para imprimir", tone="warning")
             return
         self._preview_pending = self._preview_pending or self._after is not None
         self._cancel_scheduled()
@@ -1188,7 +2253,7 @@ class App:
             self._batch_window = None
             self._printing = False
             self._set_actions_enabled(True)
-            self._set_status(f"No se pudo abrir la impresión por lote: {error}", error=True)
+            self._set_status(f"No se pudo abrir la impresión por lote: {error}", tone="error")
 
     def _batch_closed(self) -> None:
         self._batch_window = None
@@ -1201,12 +2266,12 @@ class App:
         if self._batch_active:
             self._batch_cancel()
             return
-        if self._printing:
-            self._set_status("Esperá a que termine la impresión", error=True)
+        if self._printing or self._opening_report:
+            self._set_status("Esperá a que termine el trabajo en curso", tone="warning")
             return
         self._sync_format()
         if not self.selection:
-            self._set_status("Marca al menos un área", error=True)
+            self._set_status("Marcá al menos un área", tone="warning")
             return
 
         self._preview_pending = self._preview_pending or self._after is not None
@@ -1232,7 +2297,11 @@ class App:
             return
         area = self._batch_areas[self._batch_index]
         total = len(self._batch_areas)
-        self._set_status(f"Generando área {self._batch_index + 1} de {total}…")
+        self._set_status(
+            f"Generando PDF {self._batch_index + 1} de {total} (Área {area:02d})…",
+            tone="progress",
+            progress=(self._batch_index + 1, total),
+        )
         folder = self._batch_folder
         fmt = self._batch_fmt
         barcode = barcode_for(self.cfg, area)
@@ -1276,17 +2345,17 @@ class App:
         total = len(self._batch_areas)
         folder = self._batch_folder
         if self._batch_canceled:
-            self._set_status(f"Generación cancelada ({self._batch_made} de {total})", error=True)
+            self._set_status(f"Generación cancelada ({self._batch_made} de {total})", tone="warning")
         elif self._batch_errors:
             self._set_status(
                 f"Listo: {self._batch_made} de {total} área(s) en {folder.name}. Avisos: "
                 + " | ".join(self._batch_errors),
-                error=True,
+                tone="warning",
             )
         elif self._batch_made:
-            self._set_status(f"Listo: {self._batch_made} de {total} área(s) en {folder.name}")
+            self._set_status(f"Listo: {self._batch_made} de {total} área(s) en {folder.name}", tone="success")
         else:
-            self._set_status("Ningún área seleccionada tiene ítems con stock", error=True)
+            self._set_status("Ningún área seleccionada tiene ítems con stock", tone="warning")
         if self._batch_made and not self._batch_canceled:
             try:
                 os.startfile(str(folder))
@@ -1311,6 +2380,12 @@ class App:
         if self._update_downloading:
             messagebox.showinfo("Actualizar Stocky", "Espera a que termine la descarga.", parent=self.root)
             return
+        if self._mailing or (self._batch_window is not None and self._batch_window.mailing):
+            messagebox.showinfo("Correo de Stocky", "Espera a que termine el envío del CSV.", parent=self.root)
+            return
+        if self._syncing:
+            messagebox.showinfo("Sincronización de Stocky", "Espera a que termine la sincronización.", parent=self.root)
+            return
         if self._update_stage and self._update_release:
             if self._printing or self._batch_active:
                 messagebox.showinfo("Actualizar Stocky", "Espera a que termine el trabajo en curso.", parent=self.root)
@@ -1333,6 +2408,16 @@ class App:
                     return
             except tk.TclError:
                 pass
+        self._closing = True
+        was_printing = self._printing
+        if self._watcher is not None:
+            self._watcher.stop(timeout=2.0)
+            self._watcher = None
+        if self._update_dialog is not None:
+            try:
+                self._update_dialog._close()
+            except tk.TclError:
+                self._update_dialog = None
         if self._batch_window is not None:
             self._batch_window.close(silent=True)
         self._cancel_scheduled()
@@ -1342,9 +2427,9 @@ class App:
             pass
         self.cfg.last_format = Formato.from_dict(self.fmt.to_dict())
         self.cfg.last_areas = list(self.selection)
-        self.cfg.last_folder = str(output_dir(self.report, self.source))
+        self.cfg.last_folder = str(self.source.parent)
         self._save_config()
-        self._runner.shutdown(timeout=30.0 if self._printing else 3.0)
+        self._runner.shutdown(timeout=30.0 if was_printing else 3.0)
         # PDFium mantiene abierto el PDF: hay que soltarlo antes de borrar.
         for canvas in self._canvases.values():
             try:
