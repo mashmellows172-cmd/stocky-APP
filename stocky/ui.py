@@ -187,7 +187,6 @@ class App:
         self._opening_report = False
         self._closing = False
         self._csv_banner_dismissed = False
-        self._set_csv_banner_note("")
 
         self._configure_window()
         self.fonts = available_pdf_fonts()

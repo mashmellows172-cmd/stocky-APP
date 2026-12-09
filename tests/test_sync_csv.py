@@ -38,8 +38,8 @@ from stocky.sync_csv import (
     sync_to_github,
     sync_to_telegram,
     sync_to_webhook,
-    test_cloud_connection,
-    test_telegram_connection,
+    test_cloud_connection as _test_cloud_connection,
+    test_telegram_connection as _test_telegram_connection,
     validate_https_url,
 )
 
@@ -227,11 +227,11 @@ def test_telegram_connection_send_and_token_redaction(report_mini, tmp_path, mon
 
     _mock_opener(monkeypatch, handler)
 
-    ok, msg = test_telegram_connection(secret_token, "-100999")
+    ok, msg = _test_telegram_connection(secret_token, "-100999")
     assert ok is True
     assert "stocky_bot" in msg and "Tienda Central" in msg
 
-    ok_bad, err_msg = test_telegram_connection(bad_token)
+    ok_bad, err_msg = _test_telegram_connection(bad_token)
     assert ok_bad is False
     assert bad_token not in err_msg
     assert f"bot{bad_token}" not in err_msg
@@ -328,7 +328,7 @@ def test_github_sanitization_create_and_update_sha(report_mini, tmp_path, monkey
 
     _mock_opener(monkeypatch, handler)
 
-    ok, msg = test_cloud_connection(
+    ok, msg = _test_cloud_connection(
         provider="github",
         github_owner="acme",
         github_repo="stock",
@@ -465,11 +465,11 @@ def test_cloud_connection_webhook_and_config_variants(monkeypatch):
         sync_webhook_auth_header="X-Webhook-Token",
         sync_webhook_token="wh_secret",
     )
-    ok, msg = test_cloud_connection(cfg)
+    ok, msg = _test_cloud_connection(cfg)
     assert ok is True
     assert "HTTP 202" in msg
 
-    ok_bad, bad_msg = test_cloud_connection(provider="s3")
+    ok_bad, bad_msg = _test_cloud_connection(provider="s3")
     assert ok_bad is False
     assert "no soportado" in bad_msg.lower()
 
