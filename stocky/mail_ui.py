@@ -29,7 +29,7 @@ def smtp_from_config(cfg: Config) -> SmtpSettings:
 
 def short_recipient_label(address: str) -> str:
     clean = (address or "").strip() or DEFAULT_MAIL_RECIPIENT
-    if len(clean) <= 22:
+    if len(clean) <= 26 or clean == DEFAULT_MAIL_RECIPIENT:
         return clean
     local, _, domain = clean.partition("@")
     if domain:

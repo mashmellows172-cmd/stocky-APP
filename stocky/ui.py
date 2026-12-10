@@ -507,7 +507,7 @@ class App:
         def work():
             bundle = build_sync_bundle(
                 report,
-                source_path,
+                raw_csv_path=source_path,
                 include_zero_stock=cfg_snapshot.sync_include_zero_stock,
                 include_raw_csv=cfg_snapshot.sync_include_raw_csv,
             )
