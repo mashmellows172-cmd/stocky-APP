@@ -653,7 +653,7 @@ class _Writer:
                     if stock <= 1:
                         stripe_w, stripe_color = 1.8, BLACK
                     else:
-                        stripe_w, stripe_color = 1.2, (110, 110, 115)
+                        stripe_w, stripe_color = 1.2, (112, 112, 112)
                     pdf.set_fill_color(*stripe_color)
                     pdf.rect(doc.margin, y, stripe_w, row.height, style="F")
 

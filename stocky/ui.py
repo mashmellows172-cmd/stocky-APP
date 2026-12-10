@@ -2434,7 +2434,7 @@ class App:
         if self._update_downloading:
             messagebox.showinfo("Actualizar Stocky", "Espera a que termine la descarga.", parent=self.root)
             return
-        if self._mailing or (self._batch_window is not None and self._batch_window.mailing):
+        if self._mailing or (self._batch_window is not None and getattr(self._batch_window, "mailing", False)):
             messagebox.showinfo("Correo de Stocky", "Espera a que termine el envío del CSV.", parent=self.root)
             return
         if self._syncing:

@@ -107,6 +107,8 @@ def test_cerrar_con_impresion_en_lote_mantiene_timeout_largo(report_mini, tmp_pa
             timeouts.append(timeout)
 
     class FakeBatch:
+        mailing = False
+
         def close(self, silent: bool = False):
             app._batch_closed()
             return True
