@@ -14,17 +14,17 @@ FONT_NAME = "Stocky"
 BLACK = (17, 17, 17)
 WHITE = (255, 255, 255)
 TITLE_FILL = (255, 255, 255)
-TEXT_COLOR = (12, 12, 14)
-META_COLOR = (45, 45, 48)
-BORDER_COLOR = (115, 115, 120)
-ZEBRA_FILL = (242, 242, 244)
-HEADER_FILLS = {"gris": (232, 232, 236), "verde": (214, 224, 218)}
+TEXT_COLOR = (13, 13, 13)
+META_COLOR = (46, 46, 46)
+BORDER_COLOR = (118, 118, 118)
+ZEBRA_FILL = (243, 243, 243)
+HEADER_FILLS = {"gris": (234, 234, 234), "verde": (214, 224, 218)}
 BORDER_WIDTHS = {"fino": 0.2, "medio": 0.35, "grueso": 0.5, "punteado": 0.25}
 
-TACTICAL_HEADER_FILL = (222, 224, 228)
-TACTICAL_GRID_COLOR = (155, 155, 160)
-EDITORIAL_ROW_RULE = (175, 175, 180)
-CHECKBOX_COLOR = (30, 30, 34)
+TACTICAL_HEADER_FILL = (224, 224, 224)
+TACTICAL_GRID_COLOR = (158, 158, 158)
+EDITORIAL_ROW_RULE = (178, 178, 178)
+CHECKBOX_COLOR = (32, 32, 32)
 
 COLOR_ACCENT = (0, 122, 255)
 COLOR_ACCENT_SOFT = (235, 245, 255)
@@ -154,7 +154,7 @@ class _Writer:
             kpi_w = min(56.0, max(38.0, w * 0.28))
             hero_w = w - kpi_w - gap
             accent = COLOR_EDITORIAL_ACCENT if is_color else BLACK
-            kpi_fill = (250, 244, 238) if is_color else (238, 238, 242)
+            kpi_fill = (250, 244, 238) if is_color else (240, 240, 240)
 
             # Tile principal izquierdo: wireframe arquitectónico + acento superior + retículas
             pdf.set_fill_color(*WHITE)
@@ -283,7 +283,7 @@ class _Writer:
         y = doc.margin + doc.title_h + 1.0
         w = doc.page_width - 2 * doc.margin
         if profile == "tactico":
-            strip_bg = (226, 232, 240) if is_color else (234, 235, 238)
+            strip_bg = (226, 232, 240) if is_color else (235, 235, 235)
             pdf.set_fill_color(*strip_bg)
             pdf.set_draw_color(*(COLOR_TACTICAL_DARK if is_color else BLACK))
             pdf.set_line_width(0.25)
@@ -320,7 +320,7 @@ class _Writer:
 
         if profile == "editorial":
             # Bento Editorial: fondo tonal muy tenue + línea base negra sólida 0.7mm + marcas de columna.
-            pdf.set_fill_color(*((248, 245, 242) if is_color else (246, 246, 248)))
+            pdf.set_fill_color(*((248, 245, 242) if is_color else (246, 246, 246)))
             pdf.rect(doc.margin, y, w, doc.header_h, style="F")
             pdf.set_draw_color(*BLACK)
             pdf.set_line_width(0.7)
@@ -348,7 +348,7 @@ class _Writer:
                 round_corners=True,
                 corner_radius=1.8,
             )
-            header_text_color = (24, 24, 28)
+            header_text_color = (26, 26, 26)
 
         self._set_font("B", max(7.0, doc.body_size * 0.9))
         self._set_text_color(header_text_color)
@@ -429,7 +429,7 @@ class _Writer:
             tx = x + width - pdf.c_margin - tw - 0.6
             cy = y + height / 2.0
             if val == 0:
-                num_color = (60, 60, 64)
+                num_color = (62, 62, 62)
             elif is_color and val <= 1:
                 num_color = COLOR_EDITORIAL_ACCENT
             else:
@@ -446,7 +446,7 @@ class _Writer:
                         style="F",
                     )
                 elif val == 0:
-                    pdf.set_draw_color(95, 95, 100)
+                    pdf.set_draw_color(96, 96, 96)
                     pdf.set_line_width(0.25)
                     pdf.polygon(
                         [(mx, cy + 0.75), (mx + 0.8, cy - 0.75), (mx + 1.6, cy + 0.75)],
@@ -509,19 +509,19 @@ class _Writer:
                 pdf.rect(bx, by, badge_w, badge_h, style="F", round_corners=rounded, corner_radius=radius)
                 self._set_text_color((36, 138, 61))
         elif val == 0:
-            pdf.set_draw_color(95, 95, 100)
+            pdf.set_draw_color(96, 96, 96)
             pdf.set_line_width(0.25)
             pdf.set_dash_pattern(dash=0.8, gap=0.6)
             pdf.rect(bx, by, badge_w, badge_h, style="D", round_corners=rounded, corner_radius=radius)
             pdf.set_dash_pattern()
-            self._set_text_color((60, 60, 64))
+            self._set_text_color((62, 62, 62))
         elif val == 1:
             pdf.set_fill_color(*BLACK)
             pdf.rect(bx, by, badge_w, badge_h, style="F", round_corners=rounded, corner_radius=radius)
             self._set_text_color(WHITE)
         elif val <= 5:
-            pdf.set_fill_color(226, 226, 230)
-            pdf.set_draw_color(28, 28, 32)
+            pdf.set_fill_color(228, 228, 228)
+            pdf.set_draw_color(30, 30, 30)
             pdf.set_line_width(0.4)
             pdf.rect(bx, by, badge_w, badge_h, style="FD", round_corners=rounded, corner_radius=radius)
             self._set_text_color(TEXT_COLOR)

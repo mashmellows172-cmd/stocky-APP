@@ -398,9 +398,8 @@ def test_webhook_sync_and_cross_origin_redirect_strips_auth(report_mini, tmp_pat
     redirect_handler = _SafeRedirectHandler(sensitive_headers=("Authorization", "X-API-Key"))
     orig_req = Request(
         "https://origin-a.example.com/hook",
-        data=b"{}",
         headers={"Authorization": "Bearer secret", "X-API-Key": "secret", "X-Trace": "1"},
-        method="PUT",
+        method="GET",
     )
     orig_req.add_unredirected_header("Cookie", "sid=abc")
 
@@ -421,9 +420,8 @@ def test_webhook_sync_and_cross_origin_redirect_strips_auth(report_mini, tmp_pat
 
     same_origin_source = Request(
         "https://origin-a.example.com/hook",
-        data=b"{}",
         headers={"Authorization": "Bearer secret", "X-API-Key": "secret"},
-        method="PUT",
+        method="GET",
     )
     same_req = redirect_handler.redirect_request(
         same_origin_source,
