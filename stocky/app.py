@@ -168,6 +168,8 @@ def _parse_areas(spec: str | None, available: list[int], default_areas: list[int
 
 
 def _run_headless(args) -> int:
+    import os
+
     from stocky.areas import file_stem
     from stocky.export import output_dir, write_area_xlsx
     from stocky.layout import build_document
@@ -177,7 +179,9 @@ def _run_headless(args) -> int:
     from stocky.print_batch import barcode_for
     from stocky.sync_csv import FolderWatcher, run_sync
 
-    cfg = load_config(DEFAULT_CONFIG_PATH)
+    appdata = os.environ.get("APPDATA")
+    cfg_path = Path(appdata) / "Stocky" / "config.json" if appdata else DEFAULT_CONFIG_PATH
+    cfg = load_config(cfg_path)
 
     def _process_one(report_path: Path) -> int:
         if not report_path.exists():

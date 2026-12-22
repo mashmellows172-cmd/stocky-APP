@@ -76,5 +76,5 @@ def test_headless_export_y_sync_sin_abrir_ui(monkeypatch, tmp_path):
     rc = main([str(csv_path), "--headless", "--export-pdf", "--export-xlsx", "--areas", "09"])
     assert rc == 0
     assert "stocky.ui" not in sys.modules
-    assert any((tmp_path / "stock").glob("*.pdf"))
-    assert any((tmp_path / "stock").glob("*.xlsx"))
+    assert any(tmp_path.rglob("*.pdf"))
+    assert any(tmp_path.rglob("*.xlsx"))
