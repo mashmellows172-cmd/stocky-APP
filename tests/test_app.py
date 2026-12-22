@@ -70,8 +70,6 @@ def test_archivo_que_no_es_excel_avisa(capsys, tmp_path):
 
 
 def test_headless_export_y_sync_sin_abrir_ui(monkeypatch, tmp_path):
-    import sys
-
     csv_path = tmp_path / "stock.csv"
     csv_path.write_text("|09|RUBRO|1|002|DESC|1|1|1|1|100|0|\n", encoding="utf-8")
     sys.modules.pop("stocky.ui", None)

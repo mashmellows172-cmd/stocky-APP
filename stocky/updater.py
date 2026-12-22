@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from collections.abc import Callable
@@ -141,8 +142,6 @@ class _GitHubRedirects(HTTPRedirectHandler):
             raise ValueError("GitHub redirigió la descarga a un origen inesperado.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
-
-import threading
 
 _ETAG_LOCK = threading.Lock()
 _ETAG_CACHE: dict[str, tuple[str, dict]] = {}
