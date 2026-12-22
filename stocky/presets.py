@@ -166,6 +166,7 @@ class Config:
     sync_watch_folder: str = ""
     sync_watch_interval_sec: int = 5
     sync_watch_debounce_ms: int = 1200
+    batch_mail_after_print: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -213,6 +214,7 @@ class Config:
             "sync_watch_folder": self.sync_watch_folder,
             "sync_watch_interval_sec": self.sync_watch_interval_sec,
             "sync_watch_debounce_ms": self.sync_watch_debounce_ms,
+            "batch_mail_after_print": self.batch_mail_after_print,
         }
 
     @classmethod
@@ -303,6 +305,7 @@ class Config:
             sync_watch_folder=_str_val(data.get("sync_watch_folder"), "", strip=False),
             sync_watch_interval_sec=_clamp_int(data.get("sync_watch_interval_sec"), 2, 300, 5),
             sync_watch_debounce_ms=_clamp_int(data.get("sync_watch_debounce_ms"), 300, 10000, 1200),
+            batch_mail_after_print=_bool_val(data.get("batch_mail_after_print"), False),
         )
 
 

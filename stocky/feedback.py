@@ -190,6 +190,7 @@ class StatusFeedback:
             win.minsize(420, 220)
             win.transient(self._frame.winfo_toplevel())
             win.configure(bg=COLORS["panel"])
+            win.bind("<Escape>", lambda _event: win.destroy())
         except tk.TclError:
             return
 
@@ -198,9 +199,13 @@ class StatusFeedback:
         container.columnconfigure(0, weight=1)
         container.rowconfigure(1, weight=1)
 
-        ttk.Label(container, text="Registro de acciones y estado", style="Section.TLabel").grid(
-            row=0, column=0, sticky="w", pady=(0, 8)
+        header = ttk.Frame(container, style="Inspector.TFrame")
+        header.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 8))
+        header.columnconfigure(0, weight=1)
+        ttk.Label(header, text="Registro de acciones y estado", style="Section.TLabel").grid(
+            row=0, column=0, sticky="w"
         )
+        only_errors_var = tk.BooleanVar(master=win, value=False)
 
         box = tk.Text(
             container,
@@ -224,19 +229,52 @@ class StatusFeedback:
             box.tag_configure(tone_name, foreground=fg)
         box.tag_configure("ts", foreground=COLORS["subdued_text"])
 
-        events = list(reversed(self._history))
-        if not events:
-            box.insert("end", "Todavía no hay eventos registrados en esta sesión.\n", "idle")
-        else:
-            for item in events:
-                icon = _TONE_VISUALS.get(item.tone, _TONE_VISUALS["idle"])[0]
-                box.insert("end", f"[{item.timestamp}] ", "ts")
-                box.insert("end", f"{icon} ", item.tone)
-                box.insert("end", f"{item.text}\n", item.tone)
-        box.configure(state="disabled")
+        def _render() -> None:
+            box.configure(state="normal")
+            box.delete("1.0", "end")
+            events = list(reversed(self._history))
+            if only_errors_var.get():
+                events = [item for item in events if item.tone in ("error", "warning")]
+            if not events:
+                empty_msg = (
+                    "No hay errores ni avisos registrados.\n"
+                    if only_errors_var.get()
+                    else "Todavía no hay eventos registrados en esta sesión.\n"
+                )
+                box.insert("end", empty_msg, "idle")
+            else:
+                for item in events:
+                    icon = _TONE_VISUALS.get(item.tone, _TONE_VISUALS["idle"])[0]
+                    box.insert("end", f"[{item.timestamp}] ", "ts")
+                    box.insert("end", f"{icon} ", item.tone)
+                    box.insert("end", f"{item.text}\n", item.tone)
+            box.configure(state="disabled")
 
-        ttk.Button(container, text="Cerrar", style="Ghost.TButton", command=win.destroy).grid(
-            row=2, column=0, columnspan=2, sticky="e", pady=(10, 0)
+        def _copy() -> None:
+            content = box.get("1.0", "end").strip()
+            try:
+                win.clipboard_clear()
+                win.clipboard_append(content)
+            except tk.TclError:
+                pass
+
+        ttk.Checkbutton(
+            header,
+            text="Solo errores / avisos",
+            variable=only_errors_var,
+            command=_render,
+        ).grid(row=0, column=1, sticky="e")
+
+        _render()
+
+        footer = ttk.Frame(container, style="Inspector.TFrame")
+        footer.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        footer.columnconfigure(0, weight=1)
+        ttk.Button(footer, text="Copiar reporte", style="Ghost.TButton", command=_copy).grid(
+            row=0, column=0, sticky="w"
+        )
+        ttk.Button(footer, text="Cerrar", style="Ghost.TButton", command=win.destroy).grid(
+            row=0, column=1, sticky="e"
         )
 
     def _start_spinner(self, fg: str, pill_bg: str) -> None:

@@ -23,6 +23,7 @@ class UpdateDialog:
         self.window.transient(app.root)
         self.window.configure(bg=COLORS["panel"])
         self.window.protocol("WM_DELETE_WINDOW", self._close)
+        self.window.bind("<Escape>", lambda _event: self._close())
 
         self._auto_check_var = tk.BooleanVar(master=self.window, value=self.cfg.auto_check_updates)
         self._auto_update_var = tk.BooleanVar(master=self.window, value=self.cfg.auto_update)

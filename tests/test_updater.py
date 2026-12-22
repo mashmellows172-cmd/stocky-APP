@@ -124,3 +124,34 @@ def test_update_source_from_repo_rechaza_zip_slip(tmp_path, monkeypatch):
     monkeypatch.setattr(updater, "_open", lambda _url: FakeResp(payload))
     with pytest.raises(ValueError, match="inválidas"):
         updater.update_source_from_repo(tmp_path, remote_commit="abcdef1")
+
+
+def test_read_json_reutiliza_etag_en_http_304(monkeypatch):
+    from urllib.error import HTTPError
+
+    url = "https://api.github.com/repos/test/etag"
+    updater._ETAG_CACHE.pop(url, None)
+
+    class FakeResp(io.BytesIO):
+        headers = {"ETag": '"v1"'}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
+    calls = []
+
+    def fake_open(target, extra_headers=None):
+        calls.append(extra_headers)
+        if len(calls) == 1:
+            return FakeResp(b'{"tag_name": "v2026.12.09"}')
+        raise HTTPError(target, 304, "Not Modified", {}, io.BytesIO(b""))
+
+    monkeypatch.setattr(updater, "_open", fake_open)
+    first = updater._read_json(url)
+    second = updater._read_json(url)
+    assert first == {"tag_name": "v2026.12.09"}
+    assert second == first
+    assert calls[1] == {"If-None-Match": '"v1"'}

@@ -51,6 +51,7 @@ class MailConfigDialog:
         self.window.transient(parent)
         self.window.configure(bg=COLORS["panel"])
         self.window.protocol("WM_DELETE_WINDOW", self._cancel)
+        self.window.bind("<Escape>", lambda _event: self._cancel())
 
         self._mode_var = tk.StringVar(master=self.window, value=self._mode_label(cfg.mail_mode))
         self._recipient_var = tk.StringVar(

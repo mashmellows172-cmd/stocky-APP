@@ -148,39 +148,65 @@ def _is_table_row(area: str, plu: str, barcode: str, desc: str) -> bool:
     return area.isdigit() and 5 <= len(plu) <= 8 and plu.isdigit() and bool(barcode) and bool(desc)
 
 
+def _map_table_columns(row: Sequence[object]) -> dict[str, int] | None:
+    """Mapea índices de columnas desde la fila de encabezado si están presentes."""
+    mapping: dict[str, int] = {}
+    for idx, value in enumerate(row):
+        if value is None:
+            continue
+        cell = str(value).strip().upper()
+        if not cell:
+            continue
+        if cell in ("AREA", "ÁREA"):
+            mapping.setdefault("area", idx)
+        elif cell == "RUBRO":
+            mapping.setdefault("rubro", idx)
+        elif cell == "PLU":
+            mapping.setdefault("plu", idx)
+        elif cell in ("CODIGO", "CÓDIGO", "COD. BARRA", "BARCODE"):
+            mapping.setdefault("barcode", idx)
+        elif cell.startswith("DESCRIPCION PRODUCTO") or cell in ("DESCRIPCION", "DESCRIPCIÓN"):
+            mapping.setdefault("desc", idx)
+        elif cell in ("DISPONIBLE", "STOCK"):
+            mapping.setdefault("disponible", idx)
+        elif cell == "PRECIO":
+            mapping.setdefault("precio", idx)
+    if "plu" in mapping and "desc" in mapping:
+        return mapping
+    return None
+
+
 def parse_table_rows(rows: Iterable[Sequence[object]]) -> StockReport:
-    """Lee una hoja en columnas (B=área, D=PLU, F=descripción, G=stock, H=precio)."""
+    """Lee una hoja en columnas usando encabezados dinámicos o posiciones estándar."""
     report = StockReport()
     append_row = report.rows.append
     meta_done = False
+    col_map: dict[str, int] | None = None
+
+    def _cell(raw_row: Sequence[object], key: str, default_idx: int) -> str:
+        idx = col_map.get(key, default_idx) if col_map is not None else default_idx
+        if idx < 0 or idx >= len(raw_row) or raw_row[idx] is None:
+            return ""
+        return str(raw_row[idx]).strip()
+
     for raw in rows:
+        detected = _map_table_columns(raw)
+        if detected is not None:
+            col_map = detected
+            continue
         if not meta_done:
             values = ["" if value is None else str(value).strip() for value in raw]
             _read_metadata("".join(values), report)
             meta_done = bool(report.fecha and report.hora and report.dependencia)
-            if len(values) < 8:
-                values.extend([""] * (8 - len(values)))
-            area, rubro, plu, barcode, desc, disponible, precio = values[1:8]
-            if not _is_table_row(area, plu, barcode, desc):
-                continue
-        else:
-            if (
-                len(raw) < 6
-                or raw[1] is None
-                or raw[3] is None
-                or raw[4] is None
-                or raw[5] is None
-            ):
-                continue
-            area = str(raw[1]).strip()
-            plu = str(raw[3]).strip()
-            barcode = str(raw[4]).strip()
-            desc = str(raw[5]).strip()
-            if not _is_table_row(area, plu, barcode, desc):
-                continue
-            rubro = "" if raw[2] is None else str(raw[2]).strip()
-            disponible = "" if len(raw) <= 6 or raw[6] is None else str(raw[6]).strip()
-            precio = "" if len(raw) <= 7 or raw[7] is None else str(raw[7]).strip()
+        area = _cell(raw, "area", 1)
+        rubro = _cell(raw, "rubro", 2)
+        plu = _cell(raw, "plu", 3)
+        barcode = _cell(raw, "barcode", 4)
+        desc = _cell(raw, "desc", 5)
+        if not _is_table_row(area, plu, barcode, desc):
+            continue
+        disponible = _cell(raw, "disponible", 6)
+        precio = _cell(raw, "precio", 7)
         append_row(
             StockRow(
                 area=int(area),

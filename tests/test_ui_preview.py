@@ -140,6 +140,7 @@ def test_guardar_excel_escribe_area_activa(report_mini, tmp_path, monkeypatch, a
     )
     app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
     try:
+        monkeypatch.setattr(app, "_update_in_background", lambda work, done: done(work()))
         app._save_excel()
         assert llamadas == [9]
     finally:

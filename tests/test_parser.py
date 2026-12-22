@@ -336,3 +336,25 @@ def test_reporte_de_columnas_real():
         1,
         4450,
     )
+
+
+def test_parse_table_rows_mapea_columnas_reordenadas():
+    from stocky.parser import parse_table_rows
+
+    rows = [
+        ["10 MAIPU", "17/06/2026", "10:06:36"],
+        ["PRECIO", "DESCRIPCION PRODUCTO", "PLU", "CODIGO", "DISPONIBLE", "AREA", "RUBRO"],
+        ["1500", "PRODUCTO REORDENADO", "00012345", "00200000012345", "7", "09", "BEBIDA"],
+    ]
+    report = parse_table_rows(rows)
+    assert len(report.rows) == 1
+    row = report.rows[0]
+    assert (row.area, row.rubro, row.plu, row.barcode, row.desc, row.disponible, row.precio) == (
+        9,
+        "BEBIDA",
+        "00012345",
+        "00200000012345",
+        "PRODUCTO REORDENADO",
+        7,
+        1500,
+    )

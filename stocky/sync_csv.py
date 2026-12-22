@@ -592,33 +592,54 @@ def _http_request(
     timeout: float = 20.0,
     sensitive_headers: tuple[str, ...] = ("Authorization",),
     secrets: tuple[str, ...] = (),
+    max_attempts: int = 3,
+    backoff_sec: float = 0.05,
 ) -> tuple[int, bytes]:
     validated = validate_https_url(url)
     req_headers = {"User-Agent": "Stocky-Sync/1.0", **(headers or {})}
-    req = Request(validated, data=data, headers=req_headers, method=method)
-    opener = build_opener(
-        HTTPSHandler(context=ssl.create_default_context()),
-        _SafeRedirectHandler(sensitive_headers=sensitive_headers),
-    )
-    try:
-        with opener.open(req, timeout=timeout) as resp:
-            status = getattr(resp, "status", resp.getcode())
-            body = resp.read(_MAX_HTTP_RESPONSE_BYTES + 1)
-            if len(body) > _MAX_HTTP_RESPONSE_BYTES:
-                raise SyncDeliveryError("La respuesta remota excede el límite de tamaño esperado.")
-            return int(status), body
-    except SyncSecurityError:
-        raise
-    except HTTPError as exc:
-        err_body = ""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        req = Request(validated, data=data, headers=req_headers, method=method)
+        opener = build_opener(
+            HTTPSHandler(context=ssl.create_default_context()),
+            _SafeRedirectHandler(sensitive_headers=sensitive_headers),
+        )
         try:
-            err_body = exc.read(1024).decode("utf-8", errors="replace").strip()
-        except Exception:
-            pass
-        detail = f"HTTP {exc.code}" + (f": {err_body}" if err_body else "")
-        raise SyncDeliveryError(_redact_secrets(detail, *secrets)) from None
-    except (URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
-        raise SyncDeliveryError(_redact_secrets(f"Error de red: {exc}", *secrets)) from None
+            with opener.open(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", resp.getcode())
+                body = resp.read(_MAX_HTTP_RESPONSE_BYTES + 1)
+                if len(body) > _MAX_HTTP_RESPONSE_BYTES:
+                    raise SyncDeliveryError("La respuesta remota excede el límite de tamaño esperado.")
+                return int(status), body
+        except SyncSecurityError:
+            raise
+        except HTTPError as exc:
+            retryable = exc.code == 429 or 500 <= exc.code < 600
+            if retryable and attempt + 1 < attempts:
+                delay = backoff_sec * (2**attempt)
+                try:
+                    retry_after = float(exc.headers.get("Retry-After", "")) if exc.headers else 0.0
+                    if retry_after > 0:
+                        delay = min(2.0, retry_after)
+                except (TypeError, ValueError):
+                    pass
+                if delay > 0:
+                    time.sleep(delay)
+                continue
+            err_body = ""
+            try:
+                err_body = exc.read(1024).decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            detail = f"HTTP {exc.code}" + (f": {err_body}" if err_body else "")
+            raise SyncDeliveryError(_redact_secrets(detail, *secrets)) from None
+        except (URLError, OSError, TimeoutError, http.client.HTTPException) as exc:
+            if attempt + 1 < attempts:
+                if backoff_sec > 0:
+                    time.sleep(backoff_sec * (2**attempt))
+                continue
+            raise SyncDeliveryError(_redact_secrets(f"Error de red: {exc}", *secrets)) from None
+    raise SyncDeliveryError("Error de red al completar la solicitud.")
 
 
 def _build_multipart_form(
@@ -922,50 +943,89 @@ def sync_to_github(
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    encoded_branch = quote(clean_branch, safe="")
-    uploaded: list[str] = []
+    json_headers = {**gh_headers, "Content-Type": "application/json; charset=utf-8"}
+    encoded_branch = quote(clean_branch, safe="/")
+    repo_api = f"{base}/repos/{clean_owner}/{clean_repo}"
 
-    for filename, content_bytes in files_to_push:
-        remote_path = f"{clean_dir}/{filename}" if clean_dir else filename
-        encoded_path = quote(remote_path, safe="/")
-        contents_url = f"{base}/repos/{clean_owner}/{clean_repo}/contents/{encoded_path}"
-
-        existing_sha: str | None = None
-        try:
-            _, get_body = _http_request(
-                f"{contents_url}?ref={encoded_branch}",
-                method="GET",
-                headers=gh_headers,
-                timeout=timeout,
-                secrets=(clean_token,),
-            )
-            existing_data = json.loads(get_body.decode("utf-8"))
-            if isinstance(existing_data, dict) and isinstance(existing_data.get("sha"), str):
-                existing_sha = existing_data["sha"]
-        except SyncDeliveryError as exc:
-            if "HTTP 404" not in str(exc):
-                raise
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            pass
-
-        payload: dict[str, object] = {
-            "message": f"Stocky sync: {filename} ({bundle.sha256[:12]})",
-            "content": base64.b64encode(content_bytes).decode("ascii"),
-            "branch": clean_branch,
-        }
-        if existing_sha:
-            payload["sha"] = existing_sha
-
-        put_headers = {**gh_headers, "Content-Type": "application/json; charset=utf-8"}
-        _http_request(
-            contents_url,
-            method="PUT",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=put_headers,
+    def _gh_json(url: str, method: str = "GET", body: dict | None = None) -> dict:
+        _, raw = _http_request(
+            url,
+            method=method,
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            headers=json_headers if body is not None else gh_headers,
             timeout=timeout,
             secrets=(clean_token,),
         )
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise SyncDeliveryError(f"Respuesta inválida de GitHub: {exc}") from None
+        if not isinstance(parsed, dict):
+            raise SyncDeliveryError("Respuesta inesperada de la API de GitHub.")
+        return parsed
+
+    ref_data = _gh_json(f"{repo_api}/git/ref/heads/{encoded_branch}")
+    head_sha = str((ref_data.get("object") or {}).get("sha") or "")
+    if not head_sha:
+        raise SyncDeliveryError(f"No se pudo resolver la rama '{clean_branch}' en GitHub.")
+
+    commit_data = _gh_json(f"{repo_api}/git/commits/{quote(head_sha, safe='')}")
+    base_tree_sha = str((commit_data.get("tree") or {}).get("sha") or "")
+    if not base_tree_sha:
+        raise SyncDeliveryError("No se encontró el árbol base del commit en GitHub.")
+
+    tree_entries: list[dict[str, str]] = []
+    uploaded: list[str] = []
+    for filename, content_bytes in files_to_push:
+        remote_path = f"{clean_dir}/{filename}" if clean_dir else filename
+        blob_data = _gh_json(
+            f"{repo_api}/git/blobs",
+            method="POST",
+            body={
+                "content": base64.b64encode(content_bytes).decode("ascii"),
+                "encoding": "base64",
+            },
+        )
+        blob_sha = str(blob_data.get("sha") or "")
+        if not blob_sha:
+            raise SyncDeliveryError(f"GitHub no devolvió SHA para {remote_path}.")
+        tree_entries.append(
+            {
+                "path": remote_path,
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob_sha,
+            }
+        )
         uploaded.append(remote_path)
+
+    tree_data = _gh_json(
+        f"{repo_api}/git/trees",
+        method="POST",
+        body={"base_tree": base_tree_sha, "tree": tree_entries},
+    )
+    new_tree_sha = str(tree_data.get("sha") or "")
+    if not new_tree_sha:
+        raise SyncDeliveryError("GitHub no devolvió SHA del nuevo árbol.")
+
+    new_commit = _gh_json(
+        f"{repo_api}/git/commits",
+        method="POST",
+        body={
+            "message": f"Stocky sync ({bundle.sha256[:12]})",
+            "tree": new_tree_sha,
+            "parents": [head_sha],
+        },
+    )
+    new_commit_sha = str(new_commit.get("sha") or "")
+    if not new_commit_sha:
+        raise SyncDeliveryError("GitHub no devolvió SHA del commit de sincronización.")
+
+    _gh_json(
+        f"{repo_api}/git/refs/heads/{encoded_branch}",
+        method="PATCH",
+        body={"sha": new_commit_sha},
+    )
 
     _record_synced(config_dir, "github", target_key, bundle.sha256)
     return ChannelResult(
@@ -1432,6 +1492,8 @@ class FolderWatcher:
                     candidates.append((path, (st.st_size, st.st_mtime_ns)))
         except OSError:
             return emitted
+
+        candidates.sort(key=lambda item: (item[1][1], item[0].name.lower()))
 
         for stale in list(self._pending):
             if stale not in active_paths:

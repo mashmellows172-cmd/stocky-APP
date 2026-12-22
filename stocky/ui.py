@@ -391,7 +391,7 @@ class App:
         )
         self._csv_config_button.grid(row=0, column=0, padx=(0, 4))
         self._csv_disable_button = ttk.Button(
-            btn_group, text="No mostrar", style="BannerGhost.TButton", command=self._disable_csv_auto_banner
+            btn_group, text="No avisar al abrir", style="BannerGhost.TButton", command=self._disable_csv_auto_banner
         )
         self._csv_disable_button.grid(row=0, column=1, padx=(0, 4))
         self._csv_dismiss_button = ttk.Button(
@@ -639,13 +639,13 @@ class App:
             return
         if summary.sent_count == 0 and summary.skipped_count > 0:
             self._set_status(
-                f"Sin cambios para sincronizar ({summary.item_count} ítems · {summary.sha256[:8]})",
+                f"Sin cambios para sincronizar ({summary.item_count} ítems)",
                 tone="idle" if auto else "warning",
             )
             return
         channels = ", ".join(item.channel for item in summary.results if item.ok and not item.skipped)
         self._set_status(
-            f"Sincronizado ({channels}) · {summary.item_count} ítems · {summary.sha256[:8]}",
+            f"Sincronizado en {channels} ({summary.item_count} ítems)",
             tone="success",
         )
 
@@ -1248,8 +1248,8 @@ class App:
             ("Encabezado extra", ttk.Entry(typography, textvariable=self.v_extra)),
         )
         table_fields = (
-            ("Perfil gráfico", self._summary_selector(table, self.v_profile, PDF_PROFILES)),
-            ("Modo cromático", self._summary_selector(table, self.v_color_mode, COLOR_MODES)),
+            ("Diseño de hoja", self._summary_selector(table, self.v_profile, PDF_PROFILES)),
+            ("Color de impresión", self._summary_selector(table, self.v_color_mode, COLOR_MODES)),
             ("Ordenar ítems", ttk.Combobox(table, textvariable=self.v_sort, values=list(SORT_MODES), state="readonly")),
             ("Densidad", self._summary_selector(table, self.v_density, DENSITIES)),
             ("Color del encabezado", ttk.Combobox(table, textvariable=self.v_fill, values=list(FILLS), state="readonly")),
@@ -1294,7 +1294,7 @@ class App:
         self._areas_panel = parent
         toolbar = self._area_toolbar
         toolbar.columnconfigure((0, 1), weight=1)
-        ttk.Label(toolbar, text="Buscar número o nombre", style="InspectorMeta.TLabel").grid(
+        ttk.Label(toolbar, text="Buscar número o nombre (Ctrl+F)", style="InspectorMeta.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w",
         )
         self.v_area_filter = tk.StringVar()
@@ -1363,7 +1363,7 @@ class App:
 
     def _build_presets_inspector(self, parent: ttk.Frame) -> None:
         ttk.Button(
-            parent, text="Guardar configuración\nactual", style="Quick.TButton", command=self._save_preset,
+            parent, text="Guardar estilo\nactual", style="Quick.TButton", command=self._save_preset,
         ).grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self._preset_list_host = ttk.Frame(parent, style="Inspector.TFrame")
         self._preset_list_host.grid(row=1, column=0, sticky="ew")
@@ -1379,7 +1379,7 @@ class App:
         for widget in host.winfo_children():
             widget.destroy()
         if not self.cfg.presets:
-            ttk.Label(host, text="Sin presets guardados", style="InspectorMeta.TLabel").grid(row=0, column=0, sticky="w")
+            ttk.Label(host, text="Sin estilos guardados", style="InspectorMeta.TLabel").grid(row=0, column=0, sticky="w")
             return
         for row, name in enumerate(sorted(self.cfg.presets, key=str.casefold)):
             label = ttk.Label(host, text=name, style="Sidebar.TLabel", wraplength=110)
@@ -1955,7 +1955,18 @@ class App:
         self.root.bind("<Control-G>", lambda _e: self._generate_all())
         self.root.bind("<Control-m>", lambda _e: self._send_csv_now())
         self.root.bind("<Control-M>", lambda _e: self._send_csv_now())
+        self.root.bind("<Control-f>", lambda _e: self._focus_area_search())
+        self.root.bind("<Control-F>", lambda _e: self._focus_area_search())
         self.root.bind("<F5>", lambda _e: self._force_refresh_preview())
+
+    def _focus_area_search(self) -> None:
+        self._show_inspector("areas")
+        try:
+            if self._area_search.instate(["!disabled"]):
+                self._area_search.focus_set()
+                self._area_search.selection_range(0, "end")
+        except tk.TclError:
+            pass
 
     def _force_refresh_preview(self) -> None:
         if self._batch_active or self._printing or self._opening_report:
@@ -2200,20 +2211,23 @@ class App:
             return
         area = self.current_area
         folder = output_dir(self.report, self.source)
+        report = self.report
+        fmt_copy = Formato.from_dict(self.fmt.to_dict())
         self._set_status(f"Generando Excel del área {area:02d}…", tone="progress", busy=True)
-        try:
-            self.root.update_idletasks()
-        except tk.TclError:
-            pass
-        try:
-            path = write_area_xlsx(self.report, area, self.fmt, folder)
-        except Exception as error:
-            self._set_status(f"No se pudo guardar el Excel: {error}", tone="error")
-            return
-        if path is None:
-            self._set_status(f"El área {area:02d} no tiene ítems con stock", tone="warning")
-            return
-        self._set_status(f"Excel guardado en {path}", tone="success")
+
+        def work():
+            return write_area_xlsx(report, area, fmt_copy, folder)
+
+        def done(result) -> None:
+            if isinstance(result, Exception):
+                self._set_status(f"No se pudo guardar el Excel: {result}", tone="error")
+                return
+            if result is None:
+                self._set_status(f"El área {area:02d} no tiene ítems con stock", tone="warning")
+                return
+            self._set_status(f"Excel guardado en {result}", tone="success")
+
+        self._update_in_background(work, done)
 
     def _print(self) -> None:
         if self._batch_active or self._opening_report:
@@ -2257,8 +2271,11 @@ class App:
         self._job_seq.clear()  # la impresión suplanta cualquier preview en vuelo
         self._set_actions_enabled(False)
 
+        from . import printing as printing_api
+
         def work():
-            return area, print_pdf(state.pdf, settings=settings)
+            pages = print_pdf(state.pdf, settings=settings, doc_title=f"Stocky · Área {area:02d}")
+            return area, pages, getattr(printing_api, "last_orientation_warning", "")
 
         def done(result) -> None:
             self._printing = False
@@ -2267,12 +2284,14 @@ class App:
             if isinstance(result, Exception):
                 self._set_status(f"No se pudo imprimir: {result}", tone="error")
             else:
-                printed_area, printed = result
-                self._set_status(
+                printed_area, printed, warning = result
+                msg = (
                     f"Área {printed_area:02d} enviada a la impresora"
-                    + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else ""),
-                    tone="success",
+                    + (f" ({printed} página{'s' if printed != 1 else ''})" if printed else "")
                 )
+                if warning:
+                    msg = f"{msg} · {warning}"
+                self._set_status(msg, tone="warning" if warning else "success")
             # También cubre un debounce que ya estaba armado antes de imprimir.
             self._schedule_after_job()
 
@@ -2359,13 +2378,26 @@ class App:
         folder = self._batch_folder
         fmt = self._batch_fmt
         barcode = barcode_for(self.cfg, area)
+        cached = self._previews.get(area)
+        cached_pdf = (
+            cached.pdf
+            if cached is not None
+            and cached.fmt_hash == self._fmt_hash(area)
+            and cached.pdf.exists()
+            else None
+        )
 
         def work():
+            target = folder / f"{file_stem(area)}.pdf"
+            if cached_pdf is not None:
+                folder.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cached_pdf, target)
+                return target
             document = build_document(self.report, area, fmt, barcode)
             if document is None:
                 return None
             folder.mkdir(parents=True, exist_ok=True)
-            return write_pdf(document, folder / f"{file_stem(area)}.pdf")
+            return write_pdf(document, target)
 
         self._runner.submit(work, self._batch_step)
 

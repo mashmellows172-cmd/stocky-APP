@@ -67,3 +67,16 @@ def test_archivo_que_no_es_excel_avisa(capsys, tmp_path):
     bad.write_text("no soy un excel", encoding="utf-8")
     assert main([str(bad)]) == 1
     assert "no se pudo leer" in capsys.readouterr().err.lower()
+
+
+def test_headless_export_y_sync_sin_abrir_ui(monkeypatch, tmp_path):
+    import sys
+
+    csv_path = tmp_path / "stock.csv"
+    csv_path.write_text("|09|RUBRO|1|002|DESC|1|1|1|1|100|0|\n", encoding="utf-8")
+    sys.modules.pop("stocky.ui", None)
+    rc = main([str(csv_path), "--headless", "--export-pdf", "--export-xlsx", "--areas", "09"])
+    assert rc == 0
+    assert "stocky.ui" not in sys.modules
+    assert any((tmp_path / "stock").glob("*.pdf"))
+    assert any((tmp_path / "stock").glob("*.xlsx"))

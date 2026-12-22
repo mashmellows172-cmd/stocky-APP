@@ -152,13 +152,144 @@ def _pump_splash(path: Path, done: threading.Event) -> None:
         done.wait()
 
 
+def _parse_areas(spec: str | None, available: list[int], default_areas: list[int]) -> list[int]:
+    if not spec:
+        selected = [a for a in default_areas if a in available]
+        return selected or available
+    wanted: list[int] = []
+    for chunk in spec.split(","):
+        token = chunk.strip()
+        if not token:
+            continue
+        area = int(token)
+        if area in available and area not in wanted:
+            wanted.append(area)
+    return wanted
+
+
+def _run_headless(args) -> int:
+    from stocky.areas import file_stem
+    from stocky.export import output_dir, write_area_xlsx
+    from stocky.layout import build_document
+    from stocky.parser import ParseError, read_report
+    from stocky.pdfgen import write_pdf
+    from stocky.presets import DEFAULT_CONFIG_PATH, Formato, load_config
+    from stocky.print_batch import barcode_for
+    from stocky.sync_csv import FolderWatcher, run_sync
+
+    cfg = load_config(DEFAULT_CONFIG_PATH)
+
+    def _process_one(report_path: Path) -> int:
+        if not report_path.exists():
+            _error(f"El archivo no existe: {report_path}")
+            return 2
+        try:
+            report = read_report(report_path)
+        except ParseError as error:
+            _error(f"{report_path}: {error}")
+            return 1
+        except Exception as error:
+            _error(f"No se pudo leer el reporte {report_path}: {error}")
+            return 1
+
+        available = sorted(report.areas())
+        try:
+            areas = _parse_areas(args.areas, available, cfg.last_areas)
+        except ValueError:
+            _error(f"Lista de áreas inválida: {args.areas}")
+            return 2
+
+        fmt = Formato.from_dict(cfg.last_format.to_dict())
+        if args.preset:
+            preset_fmt = cfg.presets.get(args.preset)
+            if preset_fmt is None:
+                _error(f"No existe el estilo guardado: {args.preset}")
+                return 2
+            fmt = Formato.from_dict(preset_fmt.to_dict())
+
+        dest_dir = output_dir(report, report_path)
+        if args.export_pdf:
+            for area in areas:
+                doc = build_document(report, area, fmt, barcode_for(cfg, area))
+                if doc is not None:
+                    dest_dir.mkdir(parents=True, exist_ok=True)
+                    write_pdf(doc, dest_dir / f"{file_stem(area)}.pdf")
+
+        if args.export_xlsx:
+            for area in areas:
+                write_area_xlsx(report, area, fmt, dest_dir)
+
+        if args.sync:
+            summary = run_sync(report, cfg, force=True)
+            for res in summary.results:
+                status = "OK" if res.ok else "ERROR"
+                print(f"[{status}] {res.channel}: {res.message}")
+            if summary.failed_count > 0:
+                return 1
+
+        return 0
+
+    if args.watch:
+        watch_dir = Path(args.watch)
+        if not watch_dir.is_dir():
+            _error(f"La carpeta a vigilar no existe: {watch_dir}")
+            return 2
+        watcher = FolderWatcher(
+            watch_dir,
+            lambda p: _process_one(p),
+            interval_sec=cfg.sync_watch_interval_sec,
+            debounce_sec=(cfg.sync_watch_debounce_ms / 1000.0),
+        )
+        watcher.start()
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            watcher.stop(timeout=2.0)
+        return 0
+
+    if not args.report:
+        _error("Indicá la ruta del reporte (.xlsx o .csv) o usá --watch <carpeta>.")
+        return 2
+    return _process_one(Path(args.report))
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         path = _ask_report()
         if path is None:
             return 2
+        args_report = str(path)
+        headless_mode = False
+        parsed = None
     else:
-        path = Path(argv[0])
+        import argparse
+
+        parser = argparse.ArgumentParser(prog="stocky", add_help=True)
+        parser.add_argument("report", nargs="?", help="Ruta al reporte .xlsx o .csv")
+        parser.add_argument("--headless", action="store_true", help="Ejecuta sin ventana gráfica")
+        parser.add_argument("--sync", action="store_true", help="Sincroniza CSV/JSON por los canales activos")
+        parser.add_argument("--export-pdf", action="store_true", help="Genera PDFs de las áreas seleccionadas")
+        parser.add_argument("--export-xlsx", action="store_true", help="Genera Excels de las áreas seleccionadas")
+        parser.add_argument("--areas", help="Áreas separadas por coma (ej: 09,10)")
+        parser.add_argument("--preset", help="Nombre del estilo guardado a aplicar")
+        parser.add_argument("--watch", help="Carpeta a vigilar en modo desatendido")
+        parsed = parser.parse_args(argv)
+        headless_mode = bool(
+            parsed.headless or parsed.sync or parsed.export_pdf or parsed.export_xlsx or parsed.watch
+        )
+        args_report = parsed.report
+
+    if headless_mode and parsed is not None:
+        return _run_headless(parsed)
+
+    if not args_report:
+        path = _ask_report()
+        if path is None:
+            return 2
+    else:
+        path = Path(args_report)
     if not path.exists():
         _error(f"El archivo no existe: {path}")
         return 2

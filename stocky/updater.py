@@ -142,17 +142,42 @@ class _GitHubRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _open(url: str):
-    request = Request(url, headers={"User-Agent": "Stocky-Portable-Updater"})
+import threading
+
+_ETAG_LOCK = threading.Lock()
+_ETAG_CACHE: dict[str, tuple[str, dict]] = {}
+
+
+def _open(url: str, extra_headers: dict[str, str] | None = None):
+    headers = {"User-Agent": "Stocky-Portable-Updater", **(extra_headers or {})}
+    request = Request(url, headers=headers)
     return build_opener(_GitHubRedirects()).open(request, timeout=10)
 
 
 def _read_json(url: str) -> dict:
-    with _open(url) as response:
-        data = response.read(1024 * 1024 + 1)
+    with _ETAG_LOCK:
+        cached = _ETAG_CACHE.get(url)
+    extra = {"If-None-Match": cached[0]} if cached else None
+    try:
+        try:
+            cm = _open(url, extra_headers=extra) if extra else _open(url)
+        except TypeError:
+            cm = _open(url)
+        with cm as response:
+            data = response.read(1024 * 1024 + 1)
+            headers_obj = getattr(response, "headers", None)
+            etag = headers_obj.get("ETag") if headers_obj else None
+    except HTTPError as exc:
+        if exc.code == 304 and cached is not None:
+            return dict(cached[1])
+        raise
     if len(data) > 1024 * 1024:
         raise ValueError("La respuesta de GitHub excede el tamaño esperado.")
-    return json.loads(data)
+    parsed = json.loads(data)
+    if etag and isinstance(parsed, dict):
+        with _ETAG_LOCK:
+            _ETAG_CACHE[url] = (etag, parsed)
+    return parsed
 
 
 def check_release() -> Release | None:

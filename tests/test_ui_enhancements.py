@@ -195,3 +195,27 @@ def test_held_tone_conserva_tono_success_tras_refresco_de_vista(report_mini, tmp
         assert app.status_render.cget("text") == "Impresión completada"
     finally:
         app._on_close()
+
+
+def test_batch_window_desmarcar_no_deja_preparing_ni_bloquea(report_mini, tmp_path, app_root):
+    class SyncRunner:
+        def submit(self, fn, done):
+            done(fn())
+
+        def cancel_pending(self):
+            pass
+
+    app = ui.App(report_mini, tmp_path / "r.xlsx", root=app_root)
+    try:
+        ventana = BatchWindow(app, runner=SyncRunner())
+        row = ventana.rows[0]
+        row.preparing = True
+        row.include = True
+        ventana._widgets[row.area]["include"].set(False)
+        ventana._on_include(row, ventana._widgets[row.area]["include"])
+        assert row.include is False and row.preparing is False
+        ventana._set_all_barcodes(False)
+        assert all(not r.barcode for r in ventana.rows)
+        ventana.close(silent=True)
+    finally:
+        app._on_close()

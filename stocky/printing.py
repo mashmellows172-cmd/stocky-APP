@@ -353,12 +353,41 @@ def _send_page(dc, image, rect: tuple[int, int, int, int] | None = None) -> None
     ImageWin.Dib(image).draw(dc.GetHandleOutput(), rect)
 
 
+@dataclass(frozen=True, slots=True)
+class PrintResult:
+    """Resultado de imprimir un PDF con posible advertencia del controlador."""
+
+    pages: int
+    orientation_warning: str = ""
+
+
+def print_pdf_with_report(
+    pdf: Path,
+    dpi: int = 300,
+    printer: str | None = None,
+    settings: PrintSettings | None = None,
+    copies: int = 1,
+    doc_title: str = "Stocky",
+) -> PrintResult:
+    """Imprime un PDF y devuelve páginas impresas junto a cualquier aviso de orientación."""
+    pages = print_pdf(
+        pdf,
+        dpi=dpi,
+        printer=printer,
+        settings=settings,
+        copies=copies,
+        doc_title=doc_title,
+    )
+    return PrintResult(pages=pages, orientation_warning=last_orientation_warning)
+
+
 def print_pdf(
     pdf: Path,
     dpi: int = 300,
     printer: str | None = None,
     settings: PrintSettings | None = None,
     copies: int = 1,
+    doc_title: str = "Stocky",
 ) -> int:
     """Imprime las páginas pedidas y devuelve cuántas se enviaron.
 
@@ -399,7 +428,7 @@ def print_pdf(
         else:
             dc = _dc_from_hdc(settings.hdc)
         dc.SetMapMode(win32con.MM_TEXT)
-        dc.StartDoc("Stocky")
+        dc.StartDoc((doc_title or "Stocky").strip() or "Stocky")
         started = True
 
         rounds = max(1, int(copies)) if settings is None else 1

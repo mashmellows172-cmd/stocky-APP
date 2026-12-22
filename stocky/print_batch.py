@@ -150,6 +150,7 @@ class BatchWindow:
         self._queue: list[tuple[int, Path, int]] = []
         self._index = 0
         self._errors: list[str] = []
+        self._warnings: list[str] = []
         self._printed_pages = 0
 
         self.window = tk.Toplevel(parent or app.root)
@@ -158,6 +159,8 @@ class BatchWindow:
         self.window.minsize(720, 480)
         self.window.transient(parent or app.root)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Escape>", lambda _event: self.close())
+        self.window.bind("<Return>", lambda _event: self._print())
         self.window.columnconfigure(0, weight=1)
         self.window.rowconfigure(1, weight=1)
 
@@ -202,14 +205,21 @@ class BatchWindow:
         panel = ttk.Frame(parent, padding=(0, 8, 0, 0))
         panel.grid(row=2, column=0, columnspan=3, sticky="ew")
         panel.columnconfigure(1, weight=1)
-        self._mail_enabled = tk.BooleanVar(master=panel, value=False)
+        is_csv = self._mail_source.suffix.lower() == ".csv"
+        self._mail_enabled = tk.BooleanVar(
+            master=panel, value=bool(self.cfg.batch_mail_after_print and is_csv)
+        )
         habitual = self._habitual_recipient()
         self._mail_to = tk.StringVar(master=panel, value=habitual)
-        is_csv = self._mail_source.suffix.lower() == ".csv"
         self._mail_status = tk.StringVar(
             master=panel, value=f"Adjunto: {self._mail_source.name}" if is_csv else "El envío requiere un CSV original."
         )
-        check = ttk.Checkbutton(panel, text="Enviar CSV al terminar", variable=self._mail_enabled)
+        check = ttk.Checkbutton(
+            panel,
+            text="Enviar CSV al terminar",
+            variable=self._mail_enabled,
+            command=self._on_mail_toggle,
+        )
         check.grid(row=0, column=0, columnspan=2, sticky="w")
         setup = ttk.Button(panel, text="Configurar correo", style="Ghost.TButton", command=self._configure_mail)
         setup.grid(row=0, column=2, sticky="e")
@@ -227,6 +237,10 @@ class BatchWindow:
         self._mail_status_label.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
         self._mail_controls = (check, setup, entry, self._quick_mail_button)
         self._mail_is_csv = is_csv
+
+    def _on_mail_toggle(self) -> None:
+        self.cfg.batch_mail_after_print = bool(self._mail_enabled.get())
+        self.app._save_config()
 
     def _habitual_recipient(self) -> str:
         return (self.cfg.mail_recipient or self.cfg.mail_bryan or DEFAULT_MAIL_RECIPIENT).strip()
@@ -269,11 +283,24 @@ class BatchWindow:
         holder = ttk.Frame(self.window, padding=(14, 4))
         holder.grid(row=1, column=0, sticky="nsew")
         holder.columnconfigure(0, weight=1)
-        holder.rowconfigure(0, weight=1)
+        holder.rowconfigure(1, weight=1)
+
+        bulk = ttk.Frame(holder, padding=(0, 0, 0, 6))
+        bulk.grid(row=0, column=0, columnspan=2, sticky="ew")
+        ttk.Button(
+            bulk, text="Todas con barras", style="Quick.TButton", command=lambda: self._set_all_barcodes(True)
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            bulk, text="Sin barras", style="Quick.TButton", command=lambda: self._set_all_barcodes(False)
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            bulk, text="Aplicar copias a todas", style="Quick.TButton", command=self._apply_first_copies_to_all
+        ).pack(side="left")
+
         self._canvas = tk.Canvas(holder, bg="#F8FAFC", highlightthickness=0)
-        self._canvas.grid(row=0, column=0, sticky="nsew")
+        self._canvas.grid(row=1, column=0, sticky="nsew")
         bar = ttk.Scrollbar(holder, orient="vertical", command=self._canvas.yview)
-        bar.grid(row=0, column=1, sticky="ns")
+        bar.grid(row=1, column=1, sticky="ns")
         self._canvas.configure(yscrollcommand=bar.set)
         self._list = ttk.Frame(self._canvas)
         self._window_id = self._canvas.create_window((0, 0), window=self._list, anchor="nw")
@@ -492,8 +519,29 @@ class BatchWindow:
         rebuild_seq = self._rebuild_seq
         barcode = row.barcode
 
+        cached = self.app._previews.get(area)
+        cached_ok = (
+            cached is not None
+            and cached.fmt_hash == self.app._fmt_hash(area)
+            and barcode == barcode_for(self.cfg, area)
+            and cached.pdf.exists()
+        )
+
         def work():
             try:
+                if cached_ok and cached is not None:
+                    doc = build_document(self.report, area, fmt, barcode)
+                    skipped = doc.skipped_barcodes if doc is not None else 0
+                    return AreaPreview(
+                        area=area,
+                        pages=cached.pages,
+                        pdf=cached.pdf,
+                        thumbnail=render_thumbnail(cached.pdf),
+                        copies=row.copies,
+                        barcode=barcode,
+                        include=row.include,
+                        skipped=skipped,
+                    )
                 return build_preview(self.report, area, fmt, barcode, folder, seq)
             except Exception as exc:
                 return AreaPreview(area=area, barcode=barcode, error=str(exc))
@@ -556,9 +604,42 @@ class BatchWindow:
         if self._closed or self.printing or self.mailing:
             return
         row.include = bool(variable.get())
+        if not row.include:
+            row.preparing = False
         self._update_totals()
         if self._needs_build(row):
             self._submit_rebuild()
+
+    def _set_all_barcodes(self, enabled: bool) -> None:
+        if self._closed or self.printing or self.mailing:
+            return
+        changed = False
+        for row in self.rows:
+            if row.barcode != enabled:
+                row.barcode = enabled
+                row.dirty = True
+                self.cfg.barcode_by_area[row.area] = enabled
+                widgets = self._widgets.get(row.area)
+                if widgets is not None:
+                    widgets["barcode"].set(enabled)
+                changed = True
+        if changed:
+            self.app._save_config()
+            self._update_totals()
+            self._submit_rebuild()
+
+    def _apply_first_copies_to_all(self) -> None:
+        if self._closed or not self.rows:
+            return
+        target_copies = self.rows[0].copies
+        for row in self.rows:
+            row.copies = target_copies
+            self.cfg.copies_by_area[row.area] = target_copies
+            widgets = self._widgets.get(row.area)
+            if widgets is not None:
+                widgets["copies"].set(str(target_copies))
+        self.app._save_config()
+        self._update_totals()
 
     def _on_copies(self, row: AreaPreview, variable: tk.StringVar) -> None:
         if self._closed:
@@ -664,6 +745,7 @@ class BatchWindow:
         ]
         self._index = 0
         self._errors = []
+        self._warnings = []
         self._printed_pages = 0
         self.printing = True
         self._update_totals()
@@ -685,7 +767,13 @@ class BatchWindow:
         printer = self.printer_var.get().strip()
 
         def work():
-            return area, printing_api.print_pdf(pdf, printer=printer, copies=copies)
+            pages = printing_api.print_pdf(
+                pdf,
+                printer=printer,
+                copies=copies,
+                doc_title=f"Stocky · Área {area:02d}",
+            )
+            return area, pages, getattr(printing_api, "last_orientation_warning", "")
 
         def done(result) -> None:
             if self._closed:
@@ -694,6 +782,8 @@ class BatchWindow:
                 self._errors.append(f"{area:02d}: {result}")
             else:
                 self._printed_pages += result[1]
+                if result[2] and result[2] not in self._warnings:
+                    self._warnings.append(result[2])
             self._index += 1
             self._print_next()
 
@@ -709,7 +799,7 @@ class BatchWindow:
             return
         self.printing = False
         self._update_totals()
-        warning = printing_api.last_orientation_warning
+        warning = " · ".join(self._warnings) or getattr(printing_api, "last_orientation_warning", "")
         if self.canceled:
             print_text = f"Impresión cancelada ({self._index} de {len(self._queue)})"
             print_tone: Tone = "warning"

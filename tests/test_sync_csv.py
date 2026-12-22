@@ -307,23 +307,38 @@ def test_github_sanitization_create_and_update_sha(report_mini, tmp_path, monkey
         sync_to_github(bundle, "acme", "repo", "tok", remote_dir="../escape", config_dir=tmp_path)
 
     requests_log: list[tuple[str, str, dict | None]] = []
+    blob_seq = 0
 
     def handler(req: Request):
+        nonlocal blob_seq
         url = req.full_url
         method = req.get_method()
         if method == "GET" and url.endswith("/branches/main"):
             requests_log.append(("GET", url, None))
             return _FakeResponse(b'{"name": "main"}')
-        if method == "GET" and "/contents/exports/stock_actual.csv" in url:
+        if method == "GET" and url.endswith("/git/ref/heads/main"):
             requests_log.append(("GET", url, None))
-            return _FakeResponse(b'{"sha": "existing_blob_sha"}')
-        if method == "GET" and "/contents/exports/stock_actual.json" in url:
+            return _FakeResponse(b'{"object": {"sha": "head_sha_1"}}')
+        if method == "GET" and url.endswith("/git/commits/head_sha_1"):
             requests_log.append(("GET", url, None))
-            raise HTTPError(url, 404, "Not Found", {}, io.BytesIO(b'{"message": "Not Found"}'))
-        if method == "PUT":
+            return _FakeResponse(b'{"tree": {"sha": "base_tree_1"}}')
+        if method == "POST" and url.endswith("/git/blobs"):
+            blob_seq += 1
             payload = json.loads((req.data or b"{}").decode("utf-8"))
-            requests_log.append(("PUT", url, payload))
-            return _FakeResponse(b'{"content": {"sha": "new_sha"}}')
+            requests_log.append(("POST", url, payload))
+            return _FakeResponse(json.dumps({"sha": f"blob_{blob_seq}"}).encode("utf-8"))
+        if method == "POST" and url.endswith("/git/trees"):
+            payload = json.loads((req.data or b"{}").decode("utf-8"))
+            requests_log.append(("POST", url, payload))
+            return _FakeResponse(b'{"sha": "tree_new_1"}')
+        if method == "POST" and url.endswith("/git/commits"):
+            payload = json.loads((req.data or b"{}").decode("utf-8"))
+            requests_log.append(("POST", url, payload))
+            return _FakeResponse(b'{"sha": "commit_new_1"}')
+        if method == "PATCH" and url.endswith("/git/refs/heads/main"):
+            payload = json.loads((req.data or b"{}").decode("utf-8"))
+            requests_log.append(("PATCH", url, payload))
+            return _FakeResponse(b'{"object": {"sha": "commit_new_1"}}')
         raise AssertionError(f"Unexpected request: {method} {url}")
 
     _mock_opener(monkeypatch, handler)
@@ -349,20 +364,19 @@ def test_github_sanitization_create_and_update_sha(report_mini, tmp_path, monkey
         config_dir=cfg_dir,
     )
     assert res.ok and not res.skipped
-    puts = [entry for entry in requests_log if entry[0] == "PUT"]
-    assert len(puts) == 2
-
-    # Update existing file: includes sha
-    csv_put = next(p for p in puts if p[1].endswith("stock_actual.csv"))
-    assert csv_put[2] is not None
-    assert csv_put[2]["sha"] == "existing_blob_sha"
-    assert base64.b64decode(csv_put[2]["content"]) == bundle.csv_bytes
-
-    # Create new file (GET returned 404): omits sha
-    json_put = next(p for p in puts if p[1].endswith("stock_actual.json"))
-    assert json_put[2] is not None
-    assert "sha" not in json_put[2]
-    assert base64.b64decode(json_put[2]["content"]) == bundle.json_bytes
+    blobs = [entry for entry in requests_log if entry[0] == "POST" and entry[1].endswith("/git/blobs")]
+    trees = [entry for entry in requests_log if entry[0] == "POST" and entry[1].endswith("/git/trees")]
+    commits = [entry for entry in requests_log if entry[0] == "POST" and entry[1].endswith("/git/commits")]
+    patches = [entry for entry in requests_log if entry[0] == "PATCH"]
+    assert len(blobs) == 2
+    assert len(trees) == 1 and len(commits) == 1 and len(patches) == 1
+    assert [item["path"] for item in trees[0][2]["tree"]] == [
+        "exports/stock_actual.csv",
+        "exports/stock_actual.json",
+    ]
+    assert base64.b64decode(blobs[0][2]["content"]) == bundle.csv_bytes
+    assert base64.b64decode(blobs[1][2]["content"]) == bundle.json_bytes
+    assert patches[0][2]["sha"] == "commit_new_1"
 
 
 def test_webhook_sync_and_cross_origin_redirect_strips_auth(report_mini, tmp_path, monkeypatch):
